@@ -1,0 +1,571 @@
+<html>
+        <head><title>Downloaded HTML</title></head>
+        <body>
+            <pre style="white-space: pre-wrap; word-wrap: break-word;">import React, { useState, useEffect, useRef } from 'react';
+
+// --- Constants & Helpers ---
+const SUITS = ['♠', '♥', '♦', '♣'];
+const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+const SUIT_COLORS = { '♠': 'text-slate-800', '♣': 'text-slate-800', '♥': 'text-red-600', '♦': 'text-red-600' };
+
+const createDeck = () => {
+  let deck = [];
+  for (let suit of SUITS) {
+    for (let rank of RANKS) {
+      deck.push({ suit, rank, id: `${rank}${suit}` });
+    }
+  }
+  return deck;
+};
+
+const shuffleDeck = (deck) => {
+  let shuffled = [...deck];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled;
+};
+
+const generateRoomCode = () => Math.random().toString(36).substring(2, 6).toUpperCase();
+
+// --- Main Component ---
+export default function BSGame() {
+  const [peerReady, setPeerReady] = useState(false);
+  const [appState, setAppState] = useState('MENU'); // MENU, LOBBY, GAME
+  const [playerName, setPlayerName] = useState('');
+  const [roomCodeInput, setRoomCodeInput] = useState('');
+  
+  // Network State
+  const [isHost, setIsHost] = useState(false);
+  const channelRef = useRef(null);
+  const [roomCode, setRoomCode] = useState('');
+  const clientId = useRef(Math.random().toString(36).substring(2, 10)).current;
+  const [playerId, setPlayerId] = useState('');
+
+  // Synced Game State (Host is authoritative)
+  const [gameState, setGameState] = useState({
+    players: [], // { id, name, cardCount }
+    hands: {}, // Only host knows all, clients only get their own + counts
+    centerPile: [],
+    turnIndex: 0,
+    currentRankIndex: 0,
+    phase: 'WAITING', // WAITING, PLAY, CHALLENGE, RESOLUTION, GAME_OVER
+    lastPlay: null,
+    actionLog: [],
+    winner: null,
+    resolutionMessage: '',
+    revealedCards: [],
+    bsCallerName: null
+  });
+  
+  const gameStateRef = useRef(gameState);
+  useEffect(() => { gameStateRef.current = gameState; }, [gameState]);
+
+  // Local Client UI State
+  const [selectedCards, setSelectedCards] = useState([]);
+  const [myHand, setMyHand] = useState([]);
+  const [isAnimatingPlay, setIsAnimatingPlay] = useState(false);
+
+  // --- Network Logic ---
+
+  const initHost = () => {
+    if (!playerName.trim()) return;
+    const code = generateRoomCode();
+    const bc = new BroadcastChannel(`bs-game-${code}`);
+    channelRef.current = bc;
+    
+    setRoomCode(code);
+    setIsHost(true);
+    setPlayerId(clientId);
+    
+    bc.onmessage = (event) => {
+      const data = event.data;
+      if (data.type === 'JOIN') {
+        handleClientJoin(data.name, data.clientId);
+      } else if (data.type === 'ACTION') {
+        handleClientAction(data.clientId, data.action, data.payload);
+      }
+    };
+
+    setGameState(prev => ({
+      ...prev,
+      players: [{ id: clientId, name: playerName, cardCount: 0 }]
+    }));
+    setAppState('LOBBY');
+  };
+
+  const handleClientJoin = (name, newClientId) => {
+    const currentState = gameStateRef.current;
+    if (currentState.players.length >= 5) {
+        channelRef.current.postMessage({ type: 'ERROR', target: newClientId, message: 'Room full' });
+        return;
+    }
+    const newPlayers = [...currentState.players, { id: newClientId, name: name, cardCount: 0 }];
+    const newState = { ...currentState, players: newPlayers };
+    setGameState(newState);
+    broadcastState(newState);
+  };
+
+  const joinGame = () => {
+    if (!playerName.trim() || !roomCodeInput.trim()) return;
+    
+    const bc = new BroadcastChannel(`bs-game-${roomCodeInput.toUpperCase()}`);
+    channelRef.current = bc;
+    setPlayerId(clientId);
+    
+    bc.onmessage = (event) => {
+      const data = event.data;
+      if (data.type === 'STATE_UPDATE' && (data.target === 'all' || data.target === clientId)) {
+        setGameState(data.state);
+        if (data.hand) {
+           setMyHand(data.hand);
+        }
+        if (data.state.phase !== 'WAITING') {
+            setAppState('GAME');
+        }
+      } else if (data.type === 'ERROR' && data.target === clientId) {
+        alert(data.message);
+        setAppState('MENU');
+      }
+    };
+
+    bc.postMessage({ type: 'JOIN', name: playerName, clientId: clientId });
+    setAppState('LOBBY');
+  };
+
+  const broadcastState = (stateToBroadcast) => {
+    if (!channelRef.current) return;
+    
+    stateToBroadcast.players.forEach(p => {
+      if (p.id !== clientId) {
+        const scrubbedState = { ...stateToBroadcast };
+        scrubbedState.hands = {}; // Hide all hands from network broadcasts
+        channelRef.current.postMessage({ 
+            type: 'STATE_UPDATE', 
+            target: p.id, 
+            state: scrubbedState, 
+            hand: stateToBroadcast.hands[p.id] || []
+        });
+      }
+    });
+    
+    // Update host's own local view of their hand
+    if (stateToBroadcast.hands[clientId]) {
+       setMyHand(stateToBroadcast.hands[clientId]);
+    }
+  };
+
+  const sendAction = (action, payload) => {
+    if (isHost) {
+      handleClientAction(clientId, action, payload);
+    } else if (channelRef.current) {
+      channelRef.current.postMessage({ type: 'ACTION', action, payload, clientId: clientId });
+    }
+  };
+
+  // --- Host Game Logic ---
+
+  const handleClientAction = (peerId, action, payload) => {
+    const currentState = gameStateRef.current;
+    let newState = { ...currentState };
+    
+    const addLog = (msg) => {
+      newState.actionLog = [...newState.actionLog, msg].slice(-15);
+    };
+
+    const player = newState.players.find(p => p.id === peerId);
+    if (!player) return;
+
+    if (action === 'PLAY_CARDS' && newState.phase === 'PLAY' && newState.players[newState.turnIndex].id === peerId) {
+      const { cards } = payload;
+      
+      // Remove from hand
+      newState.hands[peerId] = newState.hands[peerId].filter(c => !cards.some(pc => pc.id === c.id));
+      
+      // Add to center
+      newState.centerPile = [...newState.centerPile, ...cards];
+      newState.lastPlay = { peerId, cards, rankClaimed: RANKS[newState.currentRankIndex], count: cards.length };
+      newState.phase = 'CHALLENGE';
+      
+      // Update counts
+      newState.players = newState.players.map(p => p.id === peerId ? { ...p, cardCount: newState.hands[peerId].length } : p);
+      
+      addLog(`${player.name} played ${cards.length} card(s) as ${RANKS[newState.currentRankIndex]}s.`);
+    } 
+    else if (action === 'CALL_BS' && newState.phase === 'CHALLENGE' && newState.lastPlay.peerId !== peerId) {
+      newState.phase = 'RESOLUTION';
+      newState.bsCallerName = player.name;
+      newState.revealedCards = newState.lastPlay.cards;
+      
+      const isLie = newState.lastPlay.cards.some(c => c.rank !== newState.lastPlay.rankClaimed);
+      const loserId = isLie ? newState.lastPlay.peerId : peerId;
+      const loserName = newState.players.find(p => p.id === loserId).name;
+      
+      const msg = isLie 
+         ? `LIE! ${loserName} picked up ${newState.centerPile.length} cards.`
+         : `TRUTH! ${loserName} picked up ${newState.centerPile.length} cards.`;
+         
+      newState.resolutionMessage = msg;
+      addLog(msg);
+      
+      newState.hands[loserId] = [...newState.hands[loserId], ...newState.centerPile];
+      newState.hands[loserId].sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank));
+      
+      newState.players = newState.players.map(p => p.id === loserId ? { ...p, cardCount: newState.hands[loserId].length } : p);
+    }
+    else if (action === 'PASS' && newState.phase === 'CHALLENGE') {
+       addLog(`${player.name} passed.`);
+       const winningPlayer = newState.players.find(p => p.cardCount === 0);
+       if (winningPlayer) {
+         newState.winner = winningPlayer.name;
+         newState.phase = 'GAME_OVER';
+       } else {
+         newState.centerPile = newState.lastPlay ? newState.centerPile : [];
+         newState.currentRankIndex = (newState.currentRankIndex + 1) % 13;
+         newState.turnIndex = (newState.turnIndex + 1) % newState.players.length;
+         newState.phase = 'PLAY';
+         newState.lastPlay = null;
+         newState.revealedCards = [];
+       }
+    }
+    else if (action === 'CONTINUE' && newState.phase === 'RESOLUTION') {
+       const winningPlayer = newState.players.find(p => p.cardCount === 0);
+       if (winningPlayer) {
+         newState.winner = winningPlayer.name;
+         newState.phase = 'GAME_OVER';
+       } else {
+         newState.centerPile = [];
+         newState.currentRankIndex = (newState.currentRankIndex + 1) % 13;
+         newState.turnIndex = (newState.turnIndex + 1) % newState.players.length;
+         newState.phase = 'PLAY';
+         newState.lastPlay = null;
+         newState.revealedCards = [];
+         newState.bsCallerName = null;
+       }
+    }
+
+    setGameState(newState);
+    broadcastState(newState);
+  };
+
+  const startGameHost = () => {
+    const deck = shuffleDeck(createDeck());
+    const hands = {};
+    const players = [...gameState.players];
+    
+    players.forEach(p => hands[p.id] = []);
+    deck.forEach((card, i) => {
+      hands[players[i % players.length].id].push(card);
+    });
+
+    Object.keys(hands).forEach(id => {
+      hands[id].sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank));
+    });
+
+    const newState = {
+      ...gameState,
+      hands,
+      players: players.map(p => ({ ...p, cardCount: hands[p.id].length })),
+      centerPile: [],
+      turnIndex: 0,
+      currentRankIndex: 0,
+      phase: 'PLAY',
+      actionLog: ['Game started!'],
+      winner: null
+    };
+    
+    setGameState(newState);
+    broadcastState(newState);
+    setAppState('GAME');
+  };
+
+  // --- UI Handlers ---
+
+  const handlePlayClicked = () => {
+    if (selectedCards.length > 0) {
+      setIsAnimatingPlay(true);
+      setTimeout(() => {
+        sendAction('PLAY_CARDS', { cards: selectedCards });
+        setSelectedCards([]);
+        setIsAnimatingPlay(false);
+      }, 500); // Wait for animation
+    }
+  };
+
+  const toggleCardSelection = (card) => {
+    if (gameState.phase !== 'PLAY' || gameState.players[gameState.turnIndex]?.id !== playerId) return;
+    if (selectedCards.find(c => c.id === card.id)) {
+      setSelectedCards(selectedCards.filter(c => c.id !== card.id));
+    } else if (selectedCards.length < 4) {
+      setSelectedCards([...selectedCards, card]);
+    }
+  };
+
+
+  // --- Render Helpers ---
+
+  const Card = ({ card, selected, onClick, faceDown = false, animating = false, revealed = false }) => (
+    <div 
+      onClick={onClick}
+      style={{ perspective: '1000px' }}
+      className={`relative w-16 h-24 md:w-20 md:h-28 cursor-pointer transition-all duration-500 ease-in-out
+        ${selected ? '-translate-y-4' : ''} 
+        ${animating ? 'translate-y-[-200px] scale-50 opacity-0' : ''}
+      `}
+    >
+      <div 
+        className={`w-full h-full rounded-md border border-gray-400 shadow-md transition-transform duration-700`}
+        style={{ 
+            transformStyle: 'preserve-3d', 
+            transform: (revealed || !faceDown) ? 'rotateY(0deg)' : 'rotateY(180deg)' 
+        }}
+      >
+          {/* Front */}
+          <div className="absolute inset-0 bg-white rounded-md backface-hidden flex flex-col items-center justify-between p-1" style={{ backfaceVisibility: 'hidden' }}>
+            <div className={`self-start text-sm md:text-base font-bold ${SUIT_COLORS[card.suit]}`}>{card.rank}</div>
+            <div className={`text-2xl md:text-3xl ${SUIT_COLORS[card.suit]}`}>{card.suit}</div>
+            <div className={`self-end text-sm md:text-base font-bold rotate-180 ${SUIT_COLORS[card.suit]}`}>{card.rank}</div>
+          </div>
+          
+          {/* Back */}
+          <div className="absolute inset-0 bg-blue-800 rounded-md backface-hidden flex items-center justify-center bg-[radial-gradient(#1e3a8a_2px,transparent_2px)] [background-size:8px_8px]" 
+               style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}>
+          </div>
+      </div>
+    </div>
+  );
+
+  const Opponent = ({ player, isTurn }) => (
+    <div className={`flex flex-col items-center bg-green-900/60 p-2 md:p-3 rounded-xl shadow-inner border-2 ${isTurn ? 'border-yellow-400 animate-pulse' : 'border-transparent'}`}>
+      <div className={`font-bold mb-1 md:mb-2 ${isTurn ? 'text-yellow-400' : 'text-white'}`}>{player.name}</div>
+      <div className="flex -space-x-3 md:-space-x-5">
+         {Array.from({length: Math.min(player.cardCount, 5)}).map((_, i) => (
+           <div key={i} className="w-8 h-12 md:w-12 md:h-16 rounded border border-white/20 bg-blue-700 shadow-sm transform rotate-[-5deg]"></div>
+         ))}
+      </div>
+      <div className="text-gray-200 mt-1 md:mt-2 text-xs md:text-sm">{player.cardCount} cards</div>
+    </div>
+  );
+
+  // --- Views ---
+
+  if (appState === 'MENU') {
+    return (
+        <div className="min-h-screen bg-green-900 flex flex-col items-center justify-center p-4">
+            <div className="bg-slate-900 p-8 rounded-3xl shadow-2xl text-center border-4 border-green-700 max-w-xl w-full text-white">
+                <h1 className="text-5xl font-black mb-6 tracking-widest uppercase">B.S.</h1>
+                
+                <input 
+                  type="text" 
+                  placeholder="Your Name" 
+                  value={playerName}
+                  onChange={e => setPlayerName(e.target.value)}
+                  className="w-full p-3 rounded mb-6 text-black font-bold text-center"
+                  maxLength={10}
+                />
+
+                <div className="flex flex-col gap-4">
+                    <button onClick={initHost} className="p-4 bg-blue-600 hover:bg-blue-500 font-bold text-xl rounded-xl shadow-lg">
+                        Host Game
+                    </button>
+                    
+                    <div className="flex gap-2">
+                      <input 
+                        type="text" 
+                        placeholder="Room Code" 
+                        value={roomCodeInput}
+                        onChange={e => setRoomCodeInput(e.target.value.toUpperCase())}
+                        className="w-2/3 p-3 rounded text-black font-bold text-center uppercase"
+                        maxLength={4}
+                      />
+                      <button onClick={joinGame} className="w-1/3 p-4 bg-purple-600 hover:bg-purple-500 font-bold rounded-xl shadow-lg">
+                          Join
+                      </button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    );
+  }
+
+  if (appState === 'LOBBY') {
+    return (
+      <div className="min-h-screen bg-green-900 flex flex-col items-center justify-center p-4">
+         <div className="bg-slate-900 p-8 rounded-3xl shadow-2xl text-center border-4 border-green-700 max-w-xl w-full text-white">
+            <h2 className="text-3xl font-black mb-4">Lobby</h2>
+            {isHost && <div className="text-yellow-400 text-2xl mb-6 font-bold tracking-widest">Room Code: {roomCode}</div>}
+            
+            <div className="bg-slate-800 p-4 rounded-xl mb-6 text-left">
+              <h3 className="font-bold text-gray-400 mb-2">Players ({gameState.players.length}/5)</h3>
+              {gameState.players.map(p => (
+                <div key={p.id} className="text-lg py-1 border-b border-slate-700">{p.name} {p.id === playerId ? '(You)' : ''}</div>
+              ))}
+            </div>
+
+            {isHost ? (
+              <button 
+                onClick={startGameHost} 
+                disabled={gameState.players.length < 2}
+                className="w-full p-4 bg-green-600 hover:bg-green-500 disabled:opacity-50 font-bold text-xl rounded-xl shadow-lg"
+              >
+                  Start Game
+              </button>
+            ) : (
+              <div className="text-gray-400 italic">Waiting for host to start...</div>
+            )}
+         </div>
+      </div>
+    );
+  }
+
+  const myTurn = gameState.players[gameState.turnIndex]?.id === playerId;
+  const opponents = gameState.players.filter(p => p.id !== playerId);
+
+  return (
+    <div className="min-h-screen bg-green-800 font-sans flex flex-col overflow-hidden select-none">
+      
+      {/* BS Call Alert Animation */}
+      {gameState.phase === 'RESOLUTION' && gameState.bsCallerName && (
+        <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none">
+           <div className="bg-red-600 text-white font-black text-5xl md:text-7xl p-8 rounded-3xl shadow-[0_0_50px_rgba(220,38,38,0.8)] border-4 border-white animate-bounce rotate-[-5deg]">
+              {gameState.bsCallerName} called BS!
+           </div>
+        </div>
+      )}
+
+      {/* Header */}
+      <header className="bg-slate-900 text-white p-2 md:p-3 flex justify-between items-center shadow-md z-10">
+        <h1 className="text-lg font-bold">🃏 B.S. (Room: {isHost ? roomCode : roomCodeInput})</h1>
+      </header>
+
+      {/* Main Game Area */}
+      <div className="flex-1 flex flex-col relative p-2 md:p-4 gap-4">
+        
+        {/* Game Board */}
+        <div className="flex-1 flex flex-col relative bg-green-700 rounded-2xl shadow-inner border border-green-600/50 p-4 min-h-[450px]">
+           
+           {/* Opponents Top Row */}
+           <div className="flex justify-center gap-4 md:gap-12 absolute top-4 left-0 right-0">
+             {opponents.map(opp => (
+                <Opponent key={opp.id} player={opp} isTurn={gameState.players[gameState.turnIndex]?.id === opp.id} />
+             ))}
+           </div>
+
+           {/* Center Table Area */}
+           <div className="flex-1 flex flex-col items-center justify-center mt-20 mb-24 z-10">
+              <div className="bg-black/40 p-4 md:p-6 rounded-2xl backdrop-blur-md border border-white/10 flex flex-col items-center text-center shadow-2xl">
+                 <div className="text-yellow-400 font-bold mb-1 text-xs md:text-sm uppercase">Required Rank</div>
+                 <div className="text-4xl md:text-5xl font-black text-white mb-4 bg-black/50 px-8 py-2 rounded-xl">
+                   {RANKS[gameState.currentRankIndex]}
+                 </div>
+                 
+                 <div className="relative w-20 h-32 md:w-24 md:h-36 flex items-center justify-center">
+                    {gameState.phase === 'RESOLUTION' && gameState.revealedCards.length > 0 ? (
+                       <div className="flex justify-center gap-[-1rem]">
+                         {gameState.revealedCards.map((card, i) => (
+                           <Card key={i} card={card} revealed={true} faceDown={false} />
+                         ))}
+                       </div>
+                    ) : gameState.centerPile.length > 0 ? (
+                      <div className="absolute inset-0 bg-blue-700 rounded-md border-2 border-white/20 shadow-2xl flex items-center justify-center flex-col">
+                        <span className="text-white font-bold text-xl md:text-2xl">{gameState.centerPile.length}</span>
+                        <span className="text-blue-200 text-xs">cards</span>
+                      </div>
+                    ) : (
+                      <div className="absolute inset-0 border-2 border-dashed border-white/30 rounded-md flex items-center justify-center text-white/50 text-xs text-center p-2">Empty Pile</div>
+                    )}
+                 </div>
+
+                 <div className="mt-4 text-white font-semibold h-[28px] bg-black/30 px-4 py-1 rounded-full">
+                    {gameState.phase === 'PLAY' 
+                        ? (myTurn ? "Your Turn!" : `${gameState.players[gameState.turnIndex]?.name} is playing...`)
+                        : gameState.phase === 'CHALLENGE' ? "Did someone lie?" : gameState.resolutionMessage}
+                 </div>
+              </div>
+           </div>
+
+           {/* Controls Overlay */}
+           <div className="absolute bottom-6 left-0 right-0 flex justify-center z-20 px-2">
+              <div className="w-full flex justify-center gap-4">
+                {gameState.phase === 'PLAY' && myTurn && (
+                  <button 
+                    onClick={handlePlayClicked}
+                    disabled={selectedCards.length === 0}
+                    className="px-8 py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold rounded-full shadow-lg border-2 border-blue-400"
+                  >
+                    Play {selectedCards.length} Cards
+                  </button>
+                )}
+
+                {gameState.phase === 'CHALLENGE' && gameState.lastPlay?.peerId !== playerId && (
+                   <>
+                     <button 
+                       onClick={() => sendAction('CALL_BS')}
+                       className="px-6 py-3 bg-red-600 hover:bg-red-500 text-white font-black rounded-full shadow-xl border-2 border-red-400 animate-pulse"
+                     >
+                       CALL B.S.!
+                     </button>
+                     <button 
+                       onClick={() => sendAction('PASS')}
+                       className="px-6 py-3 bg-slate-600 hover:bg-slate-500 text-white font-bold rounded-full shadow-xl border-2 border-slate-400"
+                     >
+                       Pass
+                     </button>
+                   </>
+                )}
+                
+                {gameState.phase === 'RESOLUTION' && isHost && (
+                    <button 
+                      onClick={() => sendAction('CONTINUE')}
+                      className="px-6 py-3 bg-green-600 hover:bg-green-500 text-white font-bold rounded-full shadow-xl border-2 border-green-400"
+                    >
+                      Next Turn
+                    </button>
+                )}
+              </div>
+           </div>
+        </div>
+
+      </div>
+
+      {/* Bottom Player Hand Area */}
+      <div className={`bg-slate-800 p-2 md:p-4 pb-6 shadow-[0_-10px_20px_rgba(0,0,0,0.5)]`}>
+        <div className="max-w-6xl mx-auto">
+          <div className="flex justify-between text-white mb-2 font-bold px-2 text-sm">
+            <span>Your Hand ({myHand.length} cards)</span>
+          </div>
+          
+          <div className="flex flex-wrap justify-center gap-x-[-1rem] md:gap-x-[-1.5rem] gap-y-2 hover:gap-x-0 transition-all duration-300 px-4 min-h-[6rem]">
+             {myHand.map((card) => {
+               const isSelected = selectedCards.some(c => c.id === card.id);
+               return (
+                 <Card 
+                   key={card.id}
+                   card={card} 
+                   selected={isSelected}
+                   animating={isSelected && isAnimatingPlay}
+                   onClick={() => toggleCardSelection(card)}
+                 />
+               );
+             })}
+          </div>
+        </div>
+      </div>
+
+      {/* Game Over Modal */}
+      {gameState.phase === 'GAME_OVER' && (
+        <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50 p-4">
+           <div className="bg-slate-800 border-2 border-yellow-500/50 rounded-3xl p-8 text-center">
+              <div className="text-6xl mb-4">🏆</div>
+              <h2 className="text-4xl font-black text-white mb-2">Game Over!</h2>
+              <p className="text-2xl text-yellow-400 mb-8 font-bold">{gameState.winner} Wins!</p>
+           </div>
+        </div>
+      )}
+
+    </div>
+  );
+}</pre>
+        </body>
+    </html>
