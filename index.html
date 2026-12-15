@@ -1,7 +1,4 @@
-<html>
-        <head><title>Downloaded HTML</title></head>
-        <body>
-            <pre style="white-space: pre-wrap; word-wrap: break-word;">import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 
 // --- Constants & Helpers ---
 const SUITS = ['♠', '♥', '♦', '♣'];
@@ -27,20 +24,19 @@ const shuffleDeck = (deck) => {
   return shuffled;
 };
 
-const generateRoomCode = () => Math.random().toString(36).substring(2, 6).toUpperCase();
+const generateRoomCode = () => Math.random().toString(36).substring(2, 7).toUpperCase();
 
 // --- Main Component ---
 export default function BSGame() {
-  const [peerReady, setPeerReady] = useState(false);
   const [appState, setAppState] = useState('MENU'); // MENU, LOBBY, GAME
   const [playerName, setPlayerName] = useState('');
   const [roomCodeInput, setRoomCodeInput] = useState('');
+  const [errorMessage, setErrorMessage] = useState('');
   
   // Network State
   const [isHost, setIsHost] = useState(false);
-  const channelRef = useRef(null);
+  const peerRef = useRef(null);
   const [roomCode, setRoomCode] = useState('');
-  const clientId = useRef(Math.random().toString(36).substring(2, 10)).current;
   const [playerId, setPlayerId] = useState('');
 
   // Synced Game State (Host is authoritative)
@@ -67,38 +63,66 @@ export default function BSGame() {
   const [myHand, setMyHand] = useState([]);
   const [isAnimatingPlay, setIsAnimatingPlay] = useState(false);
 
-  // --- Network Logic ---
+  // Inject custom CSS Animations
+  useEffect(() => {
+    const style = document.createElement('style');
+    style.innerHTML = `
+      @keyframes slideIn { from { opacity: 0; transform: translateX(-20px); } to { opacity: 1; transform: translateX(0); } }
+      .animate-slideIn { animation: slideIn 0.3s ease-out forwards; }
+      @keyframes popIn { 0% { transform: scale(0.5); opacity: 0; } 80% { transform: scale(1.05); } 100% { transform: scale(1); opacity: 1; } }
+      .animate-pop { animation: popIn 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; }
+      .card-flip-inner { transition: transform 0.6s cubic-bezier(0.4, 0.2, 0.2, 1); transform-style: preserve-3d; }
+      .card-flip-flipped { transform: rotateY(180deg); }
+      .card-backface-hidden { backface-visibility: hidden; }
+      @keyframes pulse-glow { 0%, 100% { box-shadow: 0 0 15px rgba(250, 204, 21, 0.2); } 50% { box-shadow: 0 0 30px rgba(250, 204, 21, 0.6); } }
+      .animate-pulse-glow { animation: pulse-glow 2s infinite; }
+    `;
+    document.head.appendChild(style);
+  }, []);
+
+  const showError = (msg) => {
+    setErrorMessage(msg);
+    setTimeout(() => setErrorMessage(''), 4000);
+  };
+
+  // --- Network Logic (Using BroadcastChannel for Cross-Tab Multiplayer) ---
 
   const initHost = () => {
     if (!playerName.trim()) return;
     const code = generateRoomCode();
-    const bc = new BroadcastChannel(`bs-game-${code}`);
-    channelRef.current = bc;
+    
+    const channel = new BroadcastChannel(`bsgame-${code}`);
+    peerRef.current = channel;
     
     setRoomCode(code);
     setIsHost(true);
-    setPlayerId(clientId);
+    const hostId = `host-${code}`;
+    setPlayerId(hostId);
     
-    bc.onmessage = (event) => {
-      const data = event.data;
-      if (data.type === 'JOIN') {
-        handleClientJoin(data.name, data.clientId);
-      } else if (data.type === 'ACTION') {
-        handleClientAction(data.clientId, data.action, data.payload);
-      }
-    };
-
     setGameState(prev => ({
       ...prev,
-      players: [{ id: clientId, name: playerName, cardCount: 0 }]
+      players: [{ id: hostId, name: playerName, cardCount: 0 }]
     }));
     setAppState('LOBBY');
+
+    channel.onmessage = (e) => {
+      const data = e.data;
+      if (data.target === 'HOST') {
+        if (data.type === 'JOIN') {
+          handleClientJoin(data.name, data.clientId);
+        } else if (data.type === 'ACTION') {
+          handleClientAction(data.clientId, data.action, data.payload);
+        }
+      }
+    };
   };
 
   const handleClientJoin = (name, newClientId) => {
     const currentState = gameStateRef.current;
     if (currentState.players.length >= 5) {
-        channelRef.current.postMessage({ type: 'ERROR', target: newClientId, message: 'Room full' });
+        if (peerRef.current) {
+           peerRef.current.postMessage({ type: 'ERROR', target: newClientId, message: 'Room full (Max 5 players)' });
+        }
         return;
     }
     const newPlayers = [...currentState.players, { id: newClientId, name: name, cardCount: 0 }];
@@ -110,40 +134,47 @@ export default function BSGame() {
   const joinGame = () => {
     if (!playerName.trim() || !roomCodeInput.trim()) return;
     
-    const bc = new BroadcastChannel(`bs-game-${roomCodeInput.toUpperCase()}`);
-    channelRef.current = bc;
-    setPlayerId(clientId);
+    const code = roomCodeInput.toUpperCase();
+    const channel = new BroadcastChannel(`bsgame-${code}`);
+    peerRef.current = channel;
     
-    bc.onmessage = (event) => {
-      const data = event.data;
-      if (data.type === 'STATE_UPDATE' && (data.target === 'all' || data.target === clientId)) {
-        setGameState(data.state);
-        if (data.hand) {
-           setMyHand(data.hand);
+    const clientId = `client-${Math.random().toString(36).substring(2, 9)}`;
+    setPlayerId(clientId);
+    setRoomCode(code);
+    
+    channel.onmessage = (e) => {
+      const data = e.data;
+      if (data.target === clientId) {
+        if (data.type === 'STATE_UPDATE') {
+          setGameState(data.state);
+          if (data.hand) setMyHand(data.hand);
+          if (data.state.phase !== 'WAITING') setAppState('GAME');
+        } else if (data.type === 'ERROR') {
+          showError(data.message);
+          setAppState('MENU');
+          channel.close();
         }
-        if (data.state.phase !== 'WAITING') {
-            setAppState('GAME');
-        }
-      } else if (data.type === 'ERROR' && data.target === clientId) {
-        alert(data.message);
-        setAppState('MENU');
       }
     };
 
-    bc.postMessage({ type: 'JOIN', name: playerName, clientId: clientId });
+    channel.postMessage({ type: 'JOIN', target: 'HOST', clientId, name: playerName });
     setAppState('LOBBY');
   };
 
   const broadcastState = (stateToBroadcast) => {
-    if (!channelRef.current) return;
+    const channel = peerRef.current;
+    if (!channel) return;
+    
+    // The host is always the first player in the list
+    const hostId = stateToBroadcast.players[0]?.id;
     
     stateToBroadcast.players.forEach(p => {
-      if (p.id !== clientId) {
+      if (p.id !== hostId) {
         const scrubbedState = { ...stateToBroadcast };
-        scrubbedState.hands = {}; // Hide all hands from network broadcasts
-        channelRef.current.postMessage({ 
+        scrubbedState.hands = {}; // Hide all other hands from network payloads
+        channel.postMessage({ 
             type: 'STATE_UPDATE', 
-            target: p.id, 
+            target: p.id,
             state: scrubbedState, 
             hand: stateToBroadcast.hands[p.id] || []
         });
@@ -151,16 +182,19 @@ export default function BSGame() {
     });
     
     // Update host's own local view of their hand
-    if (stateToBroadcast.hands[clientId]) {
-       setMyHand(stateToBroadcast.hands[clientId]);
+    if (hostId && stateToBroadcast.hands[hostId]) {
+       setMyHand(stateToBroadcast.hands[hostId]);
     }
   };
 
   const sendAction = (action, payload) => {
     if (isHost) {
-      handleClientAction(clientId, action, payload);
-    } else if (channelRef.current) {
-      channelRef.current.postMessage({ type: 'ACTION', action, payload, clientId: clientId });
+      handleClientAction(playerId, action, payload);
+    } else {
+      const channel = peerRef.current;
+      if (channel) {
+        channel.postMessage({ type: 'ACTION', target: 'HOST', clientId: playerId, action, payload });
+      }
     }
   };
 
@@ -171,7 +205,7 @@ export default function BSGame() {
     let newState = { ...currentState };
     
     const addLog = (msg) => {
-      newState.actionLog = [...newState.actionLog, msg].slice(-15);
+      newState.actionLog = [...newState.actionLog, msg].slice(-8); // Keep last 8 messages
     };
 
     const player = newState.players.find(p => p.id === peerId);
@@ -180,18 +214,18 @@ export default function BSGame() {
     if (action === 'PLAY_CARDS' && newState.phase === 'PLAY' && newState.players[newState.turnIndex].id === peerId) {
       const { cards } = payload;
       
-      // Remove from hand
+      // Remove from hand and add to center
       newState.hands[peerId] = newState.hands[peerId].filter(c => !cards.some(pc => pc.id === c.id));
-      
-      // Add to center
       newState.centerPile = [...newState.centerPile, ...cards];
       newState.lastPlay = { peerId, cards, rankClaimed: RANKS[newState.currentRankIndex], count: cards.length };
+      
+      // Move to Challenge Phase and Advance Turn
       newState.phase = 'CHALLENGE';
+      newState.turnIndex = (newState.turnIndex + 1) % newState.players.length;
+      newState.currentRankIndex = (newState.currentRankIndex + 1) % 13;
       
-      // Update counts
       newState.players = newState.players.map(p => p.id === peerId ? { ...p, cardCount: newState.hands[peerId].length } : p);
-      
-      addLog(`${player.name} played ${cards.length} card(s) as ${RANKS[newState.currentRankIndex]}s.`);
+      addLog(`${player.name} played ${cards.length} card(s) as ${newState.lastPlay.rankClaimed}s.`);
     } 
     else if (action === 'CALL_BS' && newState.phase === 'CHALLENGE' && newState.lastPlay.peerId !== peerId) {
       newState.phase = 'RESOLUTION';
@@ -203,41 +237,39 @@ export default function BSGame() {
       const loserName = newState.players.find(p => p.id === loserId).name;
       
       const msg = isLie 
-         ? `LIE! ${loserName} picked up ${newState.centerPile.length} cards.`
-         : `TRUTH! ${loserName} picked up ${newState.centerPile.length} cards.`;
+         ? `LIE! ${loserName} picks up ${newState.centerPile.length} cards.`
+         : `TRUTH! ${loserName} picks up ${newState.centerPile.length} cards.`;
          
       newState.resolutionMessage = msg;
+      addLog(`${player.name} called BS!`);
       addLog(msg);
       
       newState.hands[loserId] = [...newState.hands[loserId], ...newState.centerPile];
       newState.hands[loserId].sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank));
-      
       newState.players = newState.players.map(p => p.id === loserId ? { ...p, cardCount: newState.hands[loserId].length } : p);
+
+      // Check for winner
+      const winningPlayer = newState.players.find(p => p.cardCount === 0);
+      if (winningPlayer) newState.winner = winningPlayer.name;
     }
     else if (action === 'PASS' && newState.phase === 'CHALLENGE') {
        addLog(`${player.name} passed.`);
-       const winningPlayer = newState.players.find(p => p.cardCount === 0);
-       if (winningPlayer) {
-         newState.winner = winningPlayer.name;
+       const previousPlayerId = newState.lastPlay.peerId;
+       const previousPlayer = newState.players.find(p => p.id === previousPlayerId);
+       
+       if (previousPlayer && previousPlayer.cardCount === 0) {
+         newState.winner = previousPlayer.name;
          newState.phase = 'GAME_OVER';
        } else {
-         newState.centerPile = newState.lastPlay ? newState.centerPile : [];
-         newState.currentRankIndex = (newState.currentRankIndex + 1) % 13;
-         newState.turnIndex = (newState.turnIndex + 1) % newState.players.length;
          newState.phase = 'PLAY';
          newState.lastPlay = null;
-         newState.revealedCards = [];
        }
     }
     else if (action === 'CONTINUE' && newState.phase === 'RESOLUTION') {
-       const winningPlayer = newState.players.find(p => p.cardCount === 0);
-       if (winningPlayer) {
-         newState.winner = winningPlayer.name;
+       if (newState.winner) {
          newState.phase = 'GAME_OVER';
        } else {
          newState.centerPile = [];
-         newState.currentRankIndex = (newState.currentRankIndex + 1) % 13;
-         newState.turnIndex = (newState.turnIndex + 1) % newState.players.length;
          newState.phase = 'PLAY';
          newState.lastPlay = null;
          newState.revealedCards = [];
@@ -271,7 +303,7 @@ export default function BSGame() {
       turnIndex: 0,
       currentRankIndex: 0,
       phase: 'PLAY',
-      actionLog: ['Game started!'],
+      actionLog: ['The game has started!'],
       winner: null
     };
     
@@ -289,12 +321,14 @@ export default function BSGame() {
         sendAction('PLAY_CARDS', { cards: selectedCards });
         setSelectedCards([]);
         setIsAnimatingPlay(false);
-      }, 500); // Wait for animation
+      }, 400); // Wait for the zoom/shrink animation
     }
   };
 
   const toggleCardSelection = (card) => {
-    if (gameState.phase !== 'PLAY' || gameState.players[gameState.turnIndex]?.id !== playerId) return;
+    const myTurn = gameState.players[gameState.turnIndex]?.id === playerId;
+    if (gameState.phase !== 'PLAY' || !myTurn) return;
+    
     if (selectedCards.find(c => c.id === card.id)) {
       setSelectedCards(selectedCards.filter(c => c.id !== card.id));
     } else if (selectedCards.length < 4) {
@@ -308,43 +342,45 @@ export default function BSGame() {
   const Card = ({ card, selected, onClick, faceDown = false, animating = false, revealed = false }) => (
     <div 
       onClick={onClick}
-      style={{ perspective: '1000px' }}
-      className={`relative w-16 h-24 md:w-20 md:h-28 cursor-pointer transition-all duration-500 ease-in-out
-        ${selected ? '-translate-y-4' : ''} 
-        ${animating ? 'translate-y-[-200px] scale-50 opacity-0' : ''}
+      className={`relative w-14 h-20 md:w-20 md:h-28 cursor-pointer transition-all duration-300 ease-out
+        ${selected ? '-translate-y-4 shadow-2xl scale-105' : 'shadow-md hover:-translate-y-1'} 
+        ${animating ? 'translate-y-[-150px] scale-50 opacity-0' : ''}
       `}
+      style={{ perspective: '1000px' }}
     >
-      <div 
-        className={`w-full h-full rounded-md border border-gray-400 shadow-md transition-transform duration-700`}
-        style={{ 
-            transformStyle: 'preserve-3d', 
-            transform: (revealed || !faceDown) ? 'rotateY(0deg)' : 'rotateY(180deg)' 
-        }}
-      >
+       <div className={`w-full h-full rounded-lg card-flip-inner shadow-lg border border-gray-300 ${revealed || !faceDown ? '' : 'card-flip-flipped'}`}>
           {/* Front */}
-          <div className="absolute inset-0 bg-white rounded-md backface-hidden flex flex-col items-center justify-between p-1" style={{ backfaceVisibility: 'hidden' }}>
-            <div className={`self-start text-sm md:text-base font-bold ${SUIT_COLORS[card.suit]}`}>{card.rank}</div>
-            <div className={`text-2xl md:text-3xl ${SUIT_COLORS[card.suit]}`}>{card.suit}</div>
-            <div className={`self-end text-sm md:text-base font-bold rotate-180 ${SUIT_COLORS[card.suit]}`}>{card.rank}</div>
+          <div className="absolute inset-0 bg-white rounded-lg card-backface-hidden flex flex-col justify-between p-1 md:p-1.5">
+            <div className={`self-start text-xs md:text-sm font-bold leading-none ${SUIT_COLORS[card.suit]}`}>{card.rank}</div>
+            <div className={`text-2xl md:text-4xl self-center leading-none ${SUIT_COLORS[card.suit]}`}>{card.suit}</div>
+            <div className={`self-end text-xs md:text-sm font-bold rotate-180 leading-none ${SUIT_COLORS[card.suit]}`}>{card.rank}</div>
           </div>
           
           {/* Back */}
-          <div className="absolute inset-0 bg-blue-800 rounded-md backface-hidden flex items-center justify-center bg-[radial-gradient(#1e3a8a_2px,transparent_2px)] [background-size:8px_8px]" 
-               style={{ backfaceVisibility: 'hidden', transform: 'rotateY(180deg)' }}>
+          <div className="absolute inset-0 bg-red-800 rounded-lg card-backface-hidden flex items-center justify-center border-2 border-white/20 bg-[repeating-linear-gradient(45deg,transparent,transparent_5px,rgba(255,255,255,0.1)_5px,rgba(255,255,255,0.1)_10px)]" 
+               style={{ transform: 'rotateY(180deg)' }}>
+               <div className="w-6 h-6 md:w-8 md:h-8 rounded-full border-2 border-white/40 flex items-center justify-center text-white/60 text-[10px] md:text-xs font-black drop-shadow-md">BS</div>
           </div>
-      </div>
+       </div>
     </div>
   );
 
-  const Opponent = ({ player, isTurn }) => (
-    <div className={`flex flex-col items-center bg-green-900/60 p-2 md:p-3 rounded-xl shadow-inner border-2 ${isTurn ? 'border-yellow-400 animate-pulse' : 'border-transparent'}`}>
-      <div className={`font-bold mb-1 md:mb-2 ${isTurn ? 'text-yellow-400' : 'text-white'}`}>{player.name}</div>
-      <div className="flex -space-x-3 md:-space-x-5">
-         {Array.from({length: Math.min(player.cardCount, 5)}).map((_, i) => (
-           <div key={i} className="w-8 h-12 md:w-12 md:h-16 rounded border border-white/20 bg-blue-700 shadow-sm transform rotate-[-5deg]"></div>
-         ))}
+  const Opponent = ({ player, isTurn, peerId }) => (
+    <div className={`flex flex-col items-center bg-black/30 p-2 md:p-4 rounded-2xl shadow-xl transition-all duration-300 border-2 ${isTurn ? 'border-yellow-400 bg-black/50 scale-105 animate-pulse-glow z-10' : 'border-white/10'}`}>
+      <div className={`font-black text-xs md:text-sm mb-2 px-3 py-1 rounded-full whitespace-nowrap ${isTurn ? 'bg-yellow-400 text-black' : 'bg-white/10 text-white'}`}>
+         {player.name} {player.id === peerId ? '(You)' : ''}
       </div>
-      <div className="text-gray-200 mt-1 md:mt-2 text-xs md:text-sm">{player.cardCount} cards</div>
+      <div className="flex -space-x-4 md:-space-x-6 drop-shadow-lg pointer-events-none">
+         {Array.from({length: Math.min(player.cardCount, 5)}).map((_, i) => (
+           <div key={i} className="w-8 h-12 md:w-12 md:h-16 rounded border border-white/30 bg-red-700 shadow-md transform rotate-[-5deg] bg-[repeating-linear-gradient(45deg,transparent,transparent_3px,rgba(255,255,255,0.1)_3px,rgba(255,255,255,0.1)_6px)]"></div>
+         ))}
+         {player.cardCount > 5 && (
+           <div className="w-8 h-12 md:w-12 md:h-16 rounded border border-white/30 bg-red-900 shadow-md flex items-center justify-center text-white text-[10px] md:text-xs font-bold transform rotate-[5deg] z-10">
+             +{player.cardCount - 5}
+           </div>
+         )}
+      </div>
+      <div className="text-emerald-200 mt-2 text-[10px] md:text-xs font-bold bg-black/40 px-2 py-1 rounded">{player.cardCount} cards</div>
     </div>
   );
 
@@ -352,34 +388,43 @@ export default function BSGame() {
 
   if (appState === 'MENU') {
     return (
-        <div className="min-h-screen bg-green-900 flex flex-col items-center justify-center p-4">
-            <div className="bg-slate-900 p-8 rounded-3xl shadow-2xl text-center border-4 border-green-700 max-w-xl w-full text-white">
-                <h1 className="text-5xl font-black mb-6 tracking-widest uppercase">B.S.</h1>
+        <div className="min-h-screen bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-800 to-emerald-950 flex flex-col items-center justify-center p-4">
+            {errorMessage && <div className="absolute top-8 bg-red-600 text-white px-6 py-3 rounded-full font-bold shadow-2xl animate-pop">{errorMessage}</div>}
+            
+            <div className="bg-slate-900 p-8 md:p-12 rounded-[2rem] shadow-2xl text-center border-[6px] border-emerald-700/50 max-w-xl w-full text-white">
+                <h1 className="text-6xl md:text-7xl font-black mb-2 text-transparent bg-clip-text bg-gradient-to-br from-yellow-300 to-yellow-600 drop-shadow-sm">B.S.</h1>
+                <p className="text-emerald-400 font-bold tracking-widest uppercase text-sm mb-8">The Ultimate Game of Bluffing</p>
                 
                 <input 
                   type="text" 
-                  placeholder="Your Name" 
+                  placeholder="Enter Your Name" 
                   value={playerName}
                   onChange={e => setPlayerName(e.target.value)}
-                  className="w-full p-3 rounded mb-6 text-black font-bold text-center"
+                  className="w-full p-4 rounded-xl mb-6 text-black font-black text-xl text-center shadow-inner focus:outline-none focus:ring-4 focus:ring-emerald-500"
                   maxLength={10}
                 />
 
-                <div className="flex flex-col gap-4">
-                    <button onClick={initHost} className="p-4 bg-blue-600 hover:bg-blue-500 font-bold text-xl rounded-xl shadow-lg">
+                <div className="flex flex-col gap-4 mt-4">
+                    <button onClick={initHost} className="w-full p-4 bg-emerald-600 hover:bg-emerald-500 transition-colors font-black text-xl rounded-xl shadow-lg border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1">
                         Host Game
                     </button>
                     
+                    <div className="flex items-center my-2">
+                       <div className="flex-1 h-px bg-slate-700"></div>
+                       <span className="px-4 text-slate-500 font-bold text-sm uppercase">OR</span>
+                       <div className="flex-1 h-px bg-slate-700"></div>
+                    </div>
+
                     <div className="flex gap-2">
                       <input 
                         type="text" 
-                        placeholder="Room Code" 
+                        placeholder="ROOM CODE" 
                         value={roomCodeInput}
                         onChange={e => setRoomCodeInput(e.target.value.toUpperCase())}
-                        className="w-2/3 p-3 rounded text-black font-bold text-center uppercase"
-                        maxLength={4}
+                        className="w-2/3 p-4 rounded-xl text-black font-black text-xl text-center uppercase shadow-inner focus:outline-none focus:ring-4 focus:ring-blue-500"
+                        maxLength={5}
                       />
-                      <button onClick={joinGame} className="w-1/3 p-4 bg-purple-600 hover:bg-purple-500 font-bold rounded-xl shadow-lg">
+                      <button onClick={joinGame} className="w-1/3 p-4 bg-blue-600 hover:bg-blue-500 transition-colors font-black text-xl rounded-xl shadow-lg border-b-4 border-blue-800 active:border-b-0 active:translate-y-1">
                           Join
                       </button>
                     </div>
@@ -391,28 +436,39 @@ export default function BSGame() {
 
   if (appState === 'LOBBY') {
     return (
-      <div className="min-h-screen bg-green-900 flex flex-col items-center justify-center p-4">
-         <div className="bg-slate-900 p-8 rounded-3xl shadow-2xl text-center border-4 border-green-700 max-w-xl w-full text-white">
-            <h2 className="text-3xl font-black mb-4">Lobby</h2>
-            {isHost && <div className="text-yellow-400 text-2xl mb-6 font-bold tracking-widest">Room Code: {roomCode}</div>}
+      <div className="min-h-screen bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-800 to-emerald-950 flex flex-col items-center justify-center p-4">
+         <div className="bg-slate-900 p-8 md:p-12 rounded-[2rem] shadow-2xl text-center border-[6px] border-emerald-700/50 max-w-xl w-full text-white">
+            <h2 className="text-4xl font-black mb-4">Lobby</h2>
             
-            <div className="bg-slate-800 p-4 rounded-xl mb-6 text-left">
-              <h3 className="font-bold text-gray-400 mb-2">Players ({gameState.players.length}/5)</h3>
-              {gameState.players.map(p => (
-                <div key={p.id} className="text-lg py-1 border-b border-slate-700">{p.name} {p.id === playerId ? '(You)' : ''}</div>
-              ))}
+            {isHost && (
+               <div className="bg-black/40 p-4 rounded-xl mb-6 border border-white/10">
+                 <div className="text-emerald-400 text-sm font-bold uppercase tracking-widest mb-1">Room Code</div>
+                 <div className="text-yellow-400 text-5xl font-black tracking-widest">{roomCode}</div>
+               </div>
+            )}
+            
+            <div className="bg-slate-800 p-6 rounded-xl mb-8 text-left shadow-inner border border-white/5">
+              <h3 className="font-bold text-emerald-400 mb-4 border-b border-white/10 pb-2 uppercase tracking-wide">Players ({gameState.players.length}/5)</h3>
+              <div className="flex flex-col gap-2">
+                {gameState.players.map(p => (
+                  <div key={p.id} className="text-lg font-bold bg-black/20 p-3 rounded-lg flex justify-between items-center">
+                    <span>{p.name}</span>
+                    {p.id === playerId && <span className="bg-emerald-600 text-xs px-2 py-1 rounded-full uppercase tracking-wider">You</span>}
+                  </div>
+                ))}
+              </div>
             </div>
 
             {isHost ? (
               <button 
                 onClick={startGameHost} 
                 disabled={gameState.players.length < 2}
-                className="w-full p-4 bg-green-600 hover:bg-green-500 disabled:opacity-50 font-bold text-xl rounded-xl shadow-lg"
+                className="w-full p-5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 disabled:opacity-50 disabled:cursor-not-allowed font-black text-2xl rounded-xl shadow-lg border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1 transition-all"
               >
                   Start Game
               </button>
             ) : (
-              <div className="text-gray-400 italic">Waiting for host to start...</div>
+              <div className="text-emerald-400/80 italic font-bold text-lg animate-pulse">Waiting for host to start...</div>
             )}
          </div>
       </div>
@@ -423,64 +479,83 @@ export default function BSGame() {
   const opponents = gameState.players.filter(p => p.id !== playerId);
 
   return (
-    <div className="min-h-screen bg-green-800 font-sans flex flex-col overflow-hidden select-none">
+    <div className="min-h-screen bg-slate-900 font-sans flex flex-col overflow-hidden select-none">
       
+      {/* Top Notification Toast */}
+      {errorMessage && <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 bg-red-600 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pop">{errorMessage}</div>}
+
       {/* BS Call Alert Animation */}
       {gameState.phase === 'RESOLUTION' && gameState.bsCallerName && (
-        <div className="absolute inset-0 z-50 flex items-center justify-center pointer-events-none">
-           <div className="bg-red-600 text-white font-black text-5xl md:text-7xl p-8 rounded-3xl shadow-[0_0_50px_rgba(220,38,38,0.8)] border-4 border-white animate-bounce rotate-[-5deg]">
-              {gameState.bsCallerName} called BS!
+        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center pointer-events-none bg-black/40 backdrop-blur-sm animate-pop">
+           <div className="bg-red-600 text-white font-black text-6xl md:text-8xl p-8 md:p-12 rounded-[3rem] shadow-[0_0_100px_rgba(220,38,38,0.8)] border-[6px] border-white rotate-[-5deg]">
+              BS!
+           </div>
+           <div className="mt-8 text-3xl md:text-5xl font-black text-white drop-shadow-lg bg-black/60 px-8 py-4 rounded-full">
+              {gameState.resolutionMessage}
            </div>
         </div>
       )}
 
       {/* Header */}
-      <header className="bg-slate-900 text-white p-2 md:p-3 flex justify-between items-center shadow-md z-10">
-        <h1 className="text-lg font-bold">🃏 B.S. (Room: {isHost ? roomCode : roomCodeInput})</h1>
+      <header className="bg-black/50 text-white p-2 md:p-3 flex justify-between items-center shadow-md z-20 backdrop-blur-md">
+        <h1 className="text-lg font-black tracking-widest">🃏 B.S. <span className="text-emerald-400 ml-2 font-mono text-sm border border-emerald-400/50 px-2 py-1 rounded">ROOM: {isHost ? roomCode : roomCodeInput}</span></h1>
+        <div className="text-sm font-bold text-slate-300">Playing as: <span className="text-white">{playerName}</span></div>
       </header>
 
       {/* Main Game Area */}
-      <div className="flex-1 flex flex-col relative p-2 md:p-4 gap-4">
+      <div className="flex-1 flex flex-col relative p-2 md:p-4 gap-4 z-10">
         
-        {/* Game Board */}
-        <div className="flex-1 flex flex-col relative bg-green-700 rounded-2xl shadow-inner border border-green-600/50 p-4 min-h-[450px]">
+        {/* The Poker Table */}
+        <div className="flex-1 flex flex-col relative bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-600 via-emerald-800 to-emerald-950 rounded-3xl shadow-[inset_0_0_80px_rgba(0,0,0,0.8)] border-[8px] border-amber-900/90 p-4 min-h-[450px] overflow-hidden">
            
-           {/* Opponents Top Row */}
-           <div className="flex justify-center gap-4 md:gap-12 absolute top-4 left-0 right-0">
+           {/* Opponents Layout */}
+           <div className="flex justify-center flex-wrap gap-3 md:gap-8 absolute top-4 left-0 right-0 px-2 z-10">
              {opponents.map(opp => (
-                <Opponent key={opp.id} player={opp} isTurn={gameState.players[gameState.turnIndex]?.id === opp.id} />
+                <Opponent key={opp.id} player={opp} isTurn={gameState.players[gameState.turnIndex]?.id === opp.id} peerId={playerId} />
              ))}
            </div>
 
+           {/* Action Log Tracker */}
+           <div className="absolute bottom-24 md:bottom-4 left-4 max-w-[180px] md:max-w-[250px] text-[10px] md:text-xs text-white/80 flex flex-col gap-1 pointer-events-none z-10">
+              {gameState.actionLog.map((log, i) => (
+                 <div key={i} className="bg-black/60 px-3 py-1.5 rounded shadow animate-slideIn backdrop-blur-sm font-semibold">{log}</div>
+              ))}
+           </div>
+
            {/* Center Table Area */}
-           <div className="flex-1 flex flex-col items-center justify-center mt-20 mb-24 z-10">
-              <div className="bg-black/40 p-4 md:p-6 rounded-2xl backdrop-blur-md border border-white/10 flex flex-col items-center text-center shadow-2xl">
-                 <div className="text-yellow-400 font-bold mb-1 text-xs md:text-sm uppercase">Required Rank</div>
-                 <div className="text-4xl md:text-5xl font-black text-white mb-4 bg-black/50 px-8 py-2 rounded-xl">
+           <div className="flex-1 flex flex-col items-center justify-center mt-24 mb-24 z-10">
+              <div className="bg-black/30 p-6 md:p-8 rounded-[2rem] backdrop-blur-md border border-white/10 flex flex-col items-center text-center shadow-2xl relative">
+                 
+                 <div className="absolute -top-6 bg-amber-600 text-white font-black text-xs md:text-sm uppercase tracking-widest px-6 py-2 rounded-full shadow-lg border-2 border-amber-400">
+                    Required Rank
+                 </div>
+                 
+                 <div className="text-5xl md:text-7xl font-black text-white mb-6 bg-black/40 px-10 py-3 rounded-2xl border border-white/5 drop-shadow-xl mt-2">
                    {RANKS[gameState.currentRankIndex]}
                  </div>
                  
-                 <div className="relative w-20 h-32 md:w-24 md:h-36 flex items-center justify-center">
+                 <div className="relative w-24 h-36 md:w-32 md:h-44 flex items-center justify-center">
                     {gameState.phase === 'RESOLUTION' && gameState.revealedCards.length > 0 ? (
-                       <div className="flex justify-center gap-[-1rem]">
+                       <div className="flex justify-center -space-x-8 md:-space-x-12 animate-pop">
                          {gameState.revealedCards.map((card, i) => (
                            <Card key={i} card={card} revealed={true} faceDown={false} />
                          ))}
                        </div>
                     ) : gameState.centerPile.length > 0 ? (
-                      <div className="absolute inset-0 bg-blue-700 rounded-md border-2 border-white/20 shadow-2xl flex items-center justify-center flex-col">
-                        <span className="text-white font-bold text-xl md:text-2xl">{gameState.centerPile.length}</span>
-                        <span className="text-blue-200 text-xs">cards</span>
+                      <div className="absolute inset-0 bg-red-700 rounded-xl border-2 border-white/30 shadow-2xl flex items-center justify-center flex-col transform rotate-[-3deg] transition-all hover:rotate-0 hover:scale-105 duration-300">
+                        <div className="absolute inset-0 bg-[repeating-linear-gradient(45deg,transparent,transparent_5px,rgba(255,255,255,0.1)_5px,rgba(255,255,255,0.1)_10px)] rounded-xl pointer-events-none"></div>
+                        <span className="text-white font-black text-5xl md:text-6xl drop-shadow-md z-10">{gameState.centerPile.length}</span>
+                        <span className="text-red-200 text-xs md:text-sm font-bold z-10 uppercase tracking-widest mt-1">Cards</span>
                       </div>
                     ) : (
-                      <div className="absolute inset-0 border-2 border-dashed border-white/30 rounded-md flex items-center justify-center text-white/50 text-xs text-center p-2">Empty Pile</div>
+                      <div className="absolute inset-0 border-4 border-dashed border-white/20 rounded-xl flex items-center justify-center text-white/40 text-xs md:text-sm text-center p-2 font-bold uppercase tracking-widest">Pile Empty</div>
                     )}
                  </div>
 
-                 <div className="mt-4 text-white font-semibold h-[28px] bg-black/30 px-4 py-1 rounded-full">
+                 <div className="mt-8 text-white font-bold h-[32px] bg-black/50 px-6 py-1.5 rounded-full text-sm tracking-wide">
                     {gameState.phase === 'PLAY' 
-                        ? (myTurn ? "Your Turn!" : `${gameState.players[gameState.turnIndex]?.name} is playing...`)
-                        : gameState.phase === 'CHALLENGE' ? "Did someone lie?" : gameState.resolutionMessage}
+                        ? (myTurn ? "Play cards matching the rank!" : `Waiting for ${gameState.players[gameState.turnIndex]?.name}...`)
+                        : gameState.phase === 'CHALLENGE' ? "Did they lie? Call BS or Pass!" : "Resolving Challenge..."}
                  </div>
               </div>
            </div>
@@ -492,36 +567,46 @@ export default function BSGame() {
                   <button 
                     onClick={handlePlayClicked}
                     disabled={selectedCards.length === 0}
-                    className="px-8 py-3 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white font-bold rounded-full shadow-lg border-2 border-blue-400"
+                    className="px-8 py-3 md:px-12 md:py-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 disabled:grayscale text-white font-black text-lg md:text-xl rounded-full shadow-2xl border-2 border-blue-400 transition-transform active:scale-95 animate-pop"
                   >
-                    Play {selectedCards.length} Cards
+                    Play {selectedCards.length} {selectedCards.length === 1 ? 'Card' : 'Cards'}
                   </button>
                 )}
 
-                {gameState.phase === 'CHALLENGE' && gameState.lastPlay?.peerId !== playerId && (
-                   <>
-                     <button 
-                       onClick={() => sendAction('CALL_BS')}
-                       className="px-6 py-3 bg-red-600 hover:bg-red-500 text-white font-black rounded-full shadow-xl border-2 border-red-400 animate-pulse"
-                     >
-                       CALL B.S.!
-                     </button>
-                     <button 
-                       onClick={() => sendAction('PASS')}
-                       className="px-6 py-3 bg-slate-600 hover:bg-slate-500 text-white font-bold rounded-full shadow-xl border-2 border-slate-400"
-                     >
-                       Pass
-                     </button>
-                   </>
+                {gameState.phase === 'CHALLENGE' && (
+                   <div className="flex gap-4 animate-pop">
+                     {gameState.lastPlay?.peerId !== playerId && (
+                       <button 
+                         onClick={() => sendAction('CALL_BS')}
+                         className="px-6 py-3 md:px-10 md:py-4 bg-red-600 hover:bg-red-500 text-white font-black text-lg md:text-xl rounded-full shadow-[0_0_25px_rgba(220,38,38,0.8)] border-2 border-red-400 animate-pulse transition-transform hover:scale-105 active:scale-95"
+                       >
+                         CALL B.S.!
+                       </button>
+                     )}
+                     {myTurn && (
+                       <button 
+                         onClick={() => sendAction('PASS')}
+                         className="px-6 py-3 md:px-8 md:py-4 bg-slate-700 hover:bg-slate-600 text-white font-bold text-lg rounded-full shadow-xl border-2 border-slate-500 transition-transform hover:scale-105 active:scale-95"
+                       >
+                         Pass & Continue
+                       </button>
+                     )}
+                   </div>
                 )}
                 
-                {gameState.phase === 'RESOLUTION' && isHost && (
+                {gameState.phase === 'RESOLUTION' && (
+                  isHost ? (
                     <button 
                       onClick={() => sendAction('CONTINUE')}
-                      className="px-6 py-3 bg-green-600 hover:bg-green-500 text-white font-bold rounded-full shadow-xl border-2 border-green-400"
+                      className="px-8 py-3 md:px-12 md:py-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-lg md:text-xl rounded-full shadow-2xl border-2 border-emerald-400 animate-pop transition-transform hover:scale-105 active:scale-95"
                     >
                       Next Turn
                     </button>
+                  ) : (
+                    <div className="px-8 py-3 md:px-12 md:py-4 bg-black/60 text-white/80 font-bold text-lg rounded-full animate-pulse backdrop-blur-sm border border-white/10">
+                      Waiting for Host...
+                    </div>
+                  )
                 )}
               </div>
            </div>
@@ -530,13 +615,14 @@ export default function BSGame() {
       </div>
 
       {/* Bottom Player Hand Area */}
-      <div className={`bg-slate-800 p-2 md:p-4 pb-6 shadow-[0_-10px_20px_rgba(0,0,0,0.5)]`}>
-        <div className="max-w-6xl mx-auto">
-          <div className="flex justify-between text-white mb-2 font-bold px-2 text-sm">
+      <div className={`bg-slate-950 p-2 md:p-4 pb-6 shadow-[0_-15px_30px_rgba(0,0,0,0.8)] z-20 relative`}>
+        <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-emerald-500 to-transparent opacity-30"></div>
+        <div className="max-w-6xl mx-auto pt-2">
+          <div className="flex justify-between text-emerald-400 mb-3 font-black px-2 text-sm tracking-widest uppercase">
             <span>Your Hand ({myHand.length} cards)</span>
           </div>
           
-          <div className="flex flex-wrap justify-center gap-x-[-1rem] md:gap-x-[-1.5rem] gap-y-2 hover:gap-x-0 transition-all duration-300 px-4 min-h-[6rem]">
+          <div className="flex flex-wrap justify-center gap-x-[-1rem] md:gap-x-[-1.5rem] gap-y-3 hover:gap-x-0 transition-all duration-500 px-4 min-h-[6rem]">
              {myHand.map((card) => {
                const isSelected = selectedCards.some(c => c.id === card.id);
                return (
@@ -555,17 +641,23 @@ export default function BSGame() {
 
       {/* Game Over Modal */}
       {gameState.phase === 'GAME_OVER' && (
-        <div className="fixed inset-0 bg-black/90 flex items-center justify-center z-50 p-4">
-           <div className="bg-slate-800 border-2 border-yellow-500/50 rounded-3xl p-8 text-center">
-              <div className="text-6xl mb-4">🏆</div>
-              <h2 className="text-4xl font-black text-white mb-2">Game Over!</h2>
-              <p className="text-2xl text-yellow-400 mb-8 font-bold">{gameState.winner} Wins!</p>
+        <div className="fixed inset-0 bg-black/90 backdrop-blur-md flex items-center justify-center z-50 p-4">
+           <div className="bg-slate-900 border-4 border-yellow-500 rounded-[3rem] p-12 text-center shadow-[0_0_100px_rgba(234,179,8,0.3)] animate-pop max-w-lg w-full">
+              <div className="text-8xl mb-6 drop-shadow-xl animate-bounce">🏆</div>
+              <h2 className="text-5xl font-black text-white mb-4 tracking-widest">GAME OVER</h2>
+              <div className="text-3xl text-yellow-400 mb-10 font-bold">
+                 <span className="text-white">Winner:</span> {gameState.winner}
+              </div>
+              <button 
+                onClick={() => window.location.reload()} 
+                className="w-full py-4 bg-slate-700 hover:bg-slate-600 text-white font-black text-xl rounded-xl transition-colors"
+              >
+                Back to Main Menu
+              </button>
            </div>
         </div>
       )}
 
     </div>
   );
-}</pre>
-        </body>
-    </html>
+}
