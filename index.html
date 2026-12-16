@@ -1,798 +1,1623 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>BS Card Game - Multiplayer</title>
-    
-    <!-- Tailwind CSS -->
-    <script src="https://cdn.tailwindcss.com"></script>
-    
-    <!-- React & ReactDOM -->
-    <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
-    <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
-    
-    <!-- Babel (Compiles JSX in the browser) -->
-    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
-    
-    <!-- PeerJS for WebRTC Multiplayer -->
-    <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
-    
-    <style>
-      @keyframes slideIn { from { opacity: 0; transform: translateX(-20px); } to { opacity: 1; transform: translateX(0); } }
-      .animate-slideIn { animation: slideIn 0.3s ease-out forwards; }
-      @keyframes popIn { 0% { transform: scale(0.5); opacity: 0; } 80% { transform: scale(1.05); } 100% { transform: scale(1); opacity: 1; } }
-      .animate-pop { animation: popIn 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275) forwards; }
-      .card-flip-inner { transition: transform 0.6s cubic-bezier(0.4, 0.2, 0.2, 1); transform-style: preserve-3d; }
-      .card-flip-flipped { transform: rotateY(180deg); }
-      .card-backface-hidden { backface-visibility: hidden; }
-      @keyframes pulse-glow { 0%, 100% { box-shadow: 0 0 15px rgba(250, 204, 21, 0.2); } 50% { box-shadow: 0 0 30px rgba(250, 204, 21, 0.6); } }
-      .animate-pulse-glow { animation: pulse-glow 2s infinite; }
-      body { background-color: #0f172a; margin: 0; } /* Fallback background */
-    </style>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>BS Card Game</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- React 18 & ReactDOM 18 -->
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <!-- Babel for JSX Compilation -->
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <!-- PeerJS for Real-Time Multiplayer -->
+  <script src="https://unpkg.com/peerjs@1.5.2/dist/peerjs.min.js"></script>
+  <style>
+    @keyframes popIn {
+      0% { opacity: 0; transform: scale(0.85); }
+      100% { opacity: 1; transform: scale(1); }
+    }
+    .animate-pop { animation: popIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+    @keyframes slideInUp {
+      0% { opacity: 0; transform: translate(-50%, 60%); }
+      100% { opacity: 1; transform: translate(-50%, 0%); }
+    }
+    .animate-slideIn { animation: slideInUp 0.35s cubic-bezier(0.16, 1, 0.3, 1) forwards; }
+
+    @keyframes pulse-glow {
+      0%, 100% { box-shadow: 0 0 15px rgba(250, 204, 21, 0.25); }
+      50% { box-shadow: 0 0 30px rgba(250, 204, 21, 0.65); }
+    }
+    .animate-pulse-glow { animation: pulse-glow 2s infinite; }
+
+    @keyframes floatUp {
+      0% { opacity: 0; transform: translateY(10px) scale(0.8); }
+      20% { opacity: 1; transform: translateY(0) scale(1.05); }
+      80% { opacity: 1; transform: translateY(-6px) scale(1); }
+      100% { opacity: 0; transform: translateY(-16px) scale(0.9); }
+    }
+    .animate-emote { animation: floatUp 2.6s ease-out forwards; }
+
+    body {
+      background-color: #0f172a;
+      margin: 0;
+      padding: 0;
+      overflow-x: hidden;
+    }
+  </style>
 </head>
 <body>
-    <div id="root"></div>
+  <div id="root">
+    <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;background:#064e3b;color:#fff;font-family:sans-serif;font-weight:bold;font-size:1.25rem;">
+      Loading B.S. Card Game...
+    </div>
+  </div>
 
-    <script type="text/babel" data-type="module">
-        const { useState, useEffect, useRef } = React;
+  <script>
+    // Catch any global script errors and show a helpful message instead of a blank screen
+    window.addEventListener('error', function (event) {
+      var root = document.getElementById('root');
+      if (root && root.innerText.indexOf('Loading B.S. Card Game') !== -1) {
+        root.innerHTML = '<div style="min-height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0f172a;color:#f87171;font-family:sans-serif;padding:24px;text-align:center;">' +
+          '<h2 style="font-size:1.5rem;margin-bottom:8px;">Game Startup Error</h2>' +
+          '<p style="color:#cbd5e1;max-width:480px;">' + (event.message || 'Unable to load scripts. Please refresh the page.') + '</p>' +
+          '</div>';
+      }
+    });
+  </script>
 
-        // --- Constants & Helpers ---
-        const SUITS = ['♠', '♥', '♦', '♣'];
-        const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
-        const SUIT_COLORS = { '♠': 'text-slate-800', '♣': 'text-slate-800', '♥': 'text-red-600', '♦': 'text-red-600' };
+  <script type="text/babel">
+    const { useState, useEffect, useRef } = React;
 
-        const createDeck = () => {
-          let deck = [];
-          for (let suit of SUITS) {
-            for (let rank of RANKS) {
-              deck.push({ suit, rank, id: `${rank}${suit}` });
-            }
-          }
-          return deck;
-        };
+    // --- Constants & Deck Helpers ---
+    const SUITS = ['♠', '♥', '♦', '♣'];
+    const RANKS = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
 
-        const shuffleDeck = (deck) => {
-          let shuffled = [...deck];
-          for (let i = shuffled.length - 1; i > 0; i--) {
-            const j = Math.floor(Math.random() * (i + 1));
-            [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
-          }
-          return shuffled;
-        };
-
-        const generateRoomCode = () => Math.random().toString(36).substring(2, 7).toUpperCase();
-
-        // --- Main Component ---
-        function BSGame() {
-          const [appState, setAppState] = useState('MENU'); // MENU, LOBBY, GAME
-          const [gameMode, setGameMode] = useState(null); // 'SINGLE' or 'MULTI'
-          const [playerName, setPlayerName] = useState('');
-          const [roomCodeInput, setRoomCodeInput] = useState('');
-          const [errorMessage, setErrorMessage] = useState('');
-          
-          // Network State
-          const [isHost, setIsHost] = useState(false);
-          const peerRef = useRef(null);
-          const connectionsRef = useRef({}); // Host stores connections here
-          const hostConnRef = useRef(null); // Client stores host connection here
-          const [roomCode, setRoomCode] = useState('');
-          const [playerId, setPlayerId] = useState('');
-
-          // Synced Game State (Host is authoritative)
-          const [gameState, setGameState] = useState({
-            players: [], // { id, name, cardCount }
-            hands: {}, // Only host knows all, clients only get their own + counts
-            centerPile: [],
-            turnIndex: 0,
-            currentRankIndex: 0,
-            phase: 'WAITING', // WAITING, PLAY, CHALLENGE, RESOLUTION, GAME_OVER
-            lastPlay: null,
-            actionLog: [],
-            winner: null,
-            resolutionMessage: '',
-            revealedCards: [],
-            bsCallerName: null
+    const createDeck = () => {
+      const deck = [];
+      for (const suit of SUITS) {
+        for (const rank of RANKS) {
+          deck.push({
+            id: `${rank}${suit}-${Math.random().toString(36).slice(2, 7)}`,
+            suit,
+            rank,
+            isRed: suit === '♥' || suit === '♦'
           });
-          
-          const gameStateRef = useRef(gameState);
-          useEffect(() => { gameStateRef.current = gameState; }, [gameState]);
+        }
+      }
+      return deck;
+    };
 
-          // Local Client UI State
-          const [selectedCards, setSelectedCards] = useState([]);
-          const [myHand, setMyHand] = useState([]);
-          const [isAnimatingPlay, setIsAnimatingPlay] = useState(false);
+    const shuffleDeck = (deck) => {
+      const arr = [...deck];
+      for (let i = arr.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [arr[i], arr[j]] = [arr[j], arr[i]];
+      }
+      return arr;
+    };
 
-          // --- AI Bot Logic ---
-          useEffect(() => {
-            if (appState !== 'GAME' || gameMode !== 'SINGLE') return;
-            
-            const currentState = gameStateRef.current;
-            const currentPlayer = currentState.players[currentState.turnIndex];
-            if (!currentPlayer) return;
-            
-            const isBotTurn = currentPlayer.id.startsWith('bot-');
+    const generateRoomCode = () => {
+      const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+      let code = '';
+      for (let i = 0; i < 5; i++) {
+        code += chars[Math.floor(Math.random() * chars.length)];
+      }
+      return code;
+    };
 
-            // 1. Bot plays cards on its turn
-            if (currentState.phase === 'PLAY' && isBotTurn) {
-              const timer = setTimeout(() => {
-                // Always get freshest state inside timeout
-                const freshState = gameStateRef.current;
-                const botHand = freshState.hands[currentPlayer.id];
-                const requiredRank = RANKS[freshState.currentRankIndex];
-                const matchingCards = botHand.filter(c => c.rank === requiredRank);
+    const getAvatar = (name) => {
+      const avatars = ['🦊', '🐼', '🦁', '🐸', '🐯', '🐰', '🦄', '🐲', '🐶', '🐱', '🦉', '🐙'];
+      let hash = 0;
+      for (let i = 0; i < name.length; i++) {
+        hash = name.charCodeAt(i) + ((hash << 5) - hash);
+      }
+      return avatars[Math.abs(hash) % avatars.length];
+    };
 
-                let cardsToPlay = [];
-                if (matchingCards.length > 0) {
-                  // Play truth
-                  cardsToPlay = matchingCards.slice(0, Math.min(matchingCards.length, 4));
-                } else {
-                  // Bluff! Pick 1 or 2 random cards
-                  const numCards = Math.floor(Math.random() * 2) + 1;
-                  cardsToPlay = botHand.slice(0, numCards);
-                }
-                sendAction('PLAY_CARDS', { cards: cardsToPlay }, currentPlayer.id);
-              }, 2000); // 2 second delay to simulate thinking
-              return () => clearTimeout(timer);
-            }
+    // Procedural Web Audio Sound Effects (No external audio files needed)
+    const playSoundEffect = (type, muted = false) => {
+      if (muted) return;
+      try {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtx) return;
+        const ctx = new AudioCtx();
+        const now = ctx.currentTime;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.connect(gain);
+        gain.connect(ctx.destination);
 
-            // 2. Bot deciding to call BS on someone else
-            if (currentState.phase === 'CHALLENGE' && currentState.lastPlay) {
-              const bots = currentState.players.filter(p => p.id.startsWith('bot-') && p.id !== currentState.lastPlay.peerId);
-              const callingBot = bots.find(() => Math.random() < 0.15); // 15% chance a bot calls BS
+        if (type === 'card') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(520, now);
+          osc.frequency.exponentialRampToValueAtTime(180, now + 0.06);
+          gain.gain.setValueAtTime(0.12, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+          osc.start(now);
+          osc.stop(now + 0.06);
+        } else if (type === 'play') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(220, now);
+          osc.frequency.exponentialRampToValueAtTime(95, now + 0.16);
+          gain.gain.setValueAtTime(0.25, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+          osc.start(now);
+          osc.stop(now + 0.16);
+        } else if (type === 'bs') {
+          osc.type = 'sawtooth';
+          osc.frequency.setValueAtTime(190, now);
+          osc.frequency.linearRampToValueAtTime(140, now + 0.18);
+          osc.frequency.linearRampToValueAtTime(240, now + 0.38);
+          gain.gain.setValueAtTime(0.25, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+          osc.start(now);
+          osc.stop(now + 0.42);
+        } else if (type === 'win') {
+          osc.type = 'triangle';
+          osc.frequency.setValueAtTime(440, now);
+          osc.frequency.setValueAtTime(554, now + 0.12);
+          osc.frequency.setValueAtTime(659, now + 0.24);
+          osc.frequency.setValueAtTime(880, now + 0.36);
+          gain.gain.setValueAtTime(0.22, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.55);
+          osc.start(now);
+          osc.stop(now + 0.55);
+        } else if (type === 'emote') {
+          osc.type = 'sine';
+          osc.frequency.setValueAtTime(600, now);
+          osc.frequency.exponentialRampToValueAtTime(900, now + 0.09);
+          gain.gain.setValueAtTime(0.1, now);
+          gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+          osc.start(now);
+          osc.stop(now + 0.09);
+        }
+      } catch (e) {}
+    };
 
-              if (callingBot) {
-                const callTimer = setTimeout(() => {
-                  if (gameStateRef.current.phase === 'CHALLENGE') {
-                    sendAction('CALL_BS', null, callingBot.id);
-                  }
-                }, Math.random() * 2000 + 1500); // 1.5s to 3.5s delay
-                return () => clearTimeout(callTimer);
-              }
-            }
-          }, [gameState.phase, gameState.turnIndex, appState, gameMode]);
+    const QUICK_EMOTES = [
+      { emoji: '🧢', label: 'CAP!' },
+      { emoji: '😂', label: 'LOL' },
+      { emoji: '😱', label: 'NO WAY' },
+      { emoji: '😓', label: 'SWEATING' },
+      { emoji: '🔥', label: 'EASY' }
+    ];
 
-          const showError = (msg) => {
-            setErrorMessage(msg);
-            setTimeout(() => setErrorMessage(''), 4000);
-          };
+    const BOT_PERSONAS = {
+      'Bot Alice': { role: 'Detective', bluffRate: 0.2, callRate: 0.15 },
+      'Bot Bob': { role: 'Bluffer', bluffRate: 0.65, callRate: 0.2 },
+      'Bot Charlie': { role: 'Wildcard', bluffRate: 0.45, callRate: 0.18 },
+      'Bot Dave': { role: 'Enforcer', bluffRate: 0.3, callRate: 0.35 }
+    };
 
-          // --- Network Logic (Using PeerJS for real Internet Multiplayer) ---
+    // --- Jshock Portrait Component (Loads image_018f7a.png with clean SVG fallback for Preview) ---
+    const JshockPortrait = ({ className = '', style = {}, alt = 'Jshock' }) => {
+      const [imgFailed, setImgFailed] = useState(false);
 
-          const initSinglePlayer = () => {
-            if (!playerName.trim()) return;
-            setGameMode('SINGLE');
-            setIsHost(true);
-            setPlayerId('human');
-            
-            const botNames = ['Bot Alice', 'Bot Bob', 'Bot Charlie', 'Bot Dave'];
-            const players = [{ id: 'human', name: playerName, cardCount: 0 }];
-            
-            botNames.forEach((name, i) => {
-              players.push({ id: `bot-${i}`, name: name, cardCount: 0 });
-            });
-            
-            setGameState(prev => ({ ...prev, players }));
-            startGameHost(players); // Go straight into the game
-          };
+      if (imgFailed) {
+        return (
+          <svg
+            viewBox="0 0 200 200"
+            className={className}
+            style={style}
+            role="img"
+            aria-label={alt}
+          >
+            <defs>
+              <linearGradient id="skyBg" x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor="#0284c7" />
+                <stop offset="100%" stopColor="#38bdf8" />
+              </linearGradient>
+            </defs>
+            <rect width="200" height="200" rx="28" fill="url(#skyBg)" />
+            {/* Shirt */}
+            <path d="M20 200 Q100 155 180 200 Z" fill="#dc2626" />
+            {/* Blue Headphones */}
+            <path d="M35 105 C35 40, 165 40, 165 105" fill="none" stroke="#1d4ed8" strokeWidth="18" strokeLinecap="round" />
+            <rect x="22" y="82" width="24" height="52" rx="12" fill="#2563eb" />
+            <rect x="154" y="82" width="24" height="52" rx="12" fill="#2563eb" />
+            {/* Face */}
+            <ellipse cx="100" cy="108" rx="54" ry="66" fill="#f5b895" />
+            {/* Wide Shocked Eyes */}
+            <circle cx="78" cy="92" r="14" fill="#ffffff" />
+            <circle cx="122" cy="92" r="14" fill="#ffffff" />
+            <circle cx="78" cy="92" r="6" fill="#1e293b" />
+            <circle cx="122" cy="92" r="6" fill="#1e293b" />
+            {/* Glasses */}
+            <rect x="58" y="76" width="38" height="28" rx="6" fill="none" stroke="#4c1d95" strokeWidth="4" />
+            <rect x="104" y="76" width="38" height="28" rx="6" fill="none" stroke="#4c1d95" strokeWidth="4" />
+            <line x1="96" y1="88" x2="104" y2="88" stroke="#4c1d95" strokeWidth="4" />
+            {/* Shocked Open Mouth */}
+            <ellipse cx="100" cy="142" rx="16" ry="24" fill="#7f1d1d" stroke="#ef4444" strokeWidth="4" />
+            <ellipse cx="100" cy="150" rx="10" ry="11" fill="#f87171" />
+          </svg>
+        );
+      }
 
-          const initHost = () => {
-            if (!playerName.trim()) return;
-            if (!window.Peer) { showError("Multiplayer network loading... please wait a second."); return; }
-            const code = generateRoomCode();
-            setGameMode('MULTI');
-            
-            const peer = new window.Peer(`bsgame-${code}`);
-            peerRef.current = peer;
+      return (
+        <img
+          src="./image_018f7a.png"
+          alt={alt}
+          className={className}
+          style={style}
+          onError={() => setImgFailed(true)}
+        />
+      );
+    };
 
-            peer.on('open', (id) => {
-              setRoomCode(code);
-              setIsHost(true);
-              setPlayerId(id);
-              
-              setGameState(prev => ({
-                ...prev,
-                players: [{ id: id, name: playerName, cardCount: 0 }]
-              }));
-              setAppState('LOBBY');
-            });
-
-            peer.on('connection', (conn) => {
-              conn.on('data', (data) => {
-                if (data.type === 'JOIN') {
-                  connectionsRef.current[conn.peer] = conn;
-                  handleClientJoin(data.name, conn.peer);
-                } else if (data.type === 'ACTION') {
-                  handleClientAction(conn.peer, data.action, data.payload);
-                }
-              });
-            });
-
-            peer.on('error', (err) => {
-                showError("Network error: " + err.message);
-            });
-          };
-
-          const handleClientJoin = (name, newClientId) => {
-            const currentState = gameStateRef.current;
-            if (currentState.players.length >= 5) {
-                const conn = connectionsRef.current[newClientId];
-                if (conn && conn.open) {
-                   conn.send({ type: 'ERROR', message: 'Room full (Max 5 players)' });
-                }
-                return;
-            }
-            const newPlayers = [...currentState.players, { id: newClientId, name: name, cardCount: 0 }];
-            const newState = { ...currentState, players: newPlayers };
-            setGameState(newState);
-            broadcastState(newState);
-          };
-
-          const joinGame = () => {
-            if (!playerName.trim() || !roomCodeInput.trim()) return;
-            if (!window.Peer) { showError("Multiplayer network loading... please wait a second."); return; }
-            
-            const code = roomCodeInput.toUpperCase();
-            setGameMode('MULTI');
-            const peer = new window.Peer();
-            peer.on('open', (id) => {
-              setPlayerId(id);
-              setRoomCode(code);
-              
-              const conn = peer.connect(`bsgame-${code}`);
-              hostConnRef.current = conn;
-              
-              conn.on('open', () => {
-                conn.send({ type: 'JOIN', name: playerName });
-                setAppState('LOBBY');
-              });
-              
-              conn.on('data', (data) => {
-                if (data.type === 'STATE_UPDATE') {
-                  setGameState(data.state);
-                  if (data.hand) setMyHand(data.hand);
-                  if (data.state.phase !== 'WAITING') setAppState('GAME');
-                } else if (data.type === 'ERROR') {
-                  showError(data.message);
-                  setAppState('MENU');
-                  peer.destroy();
-                }
-              });
-              
-              conn.on('error', () => {
-                  showError("Lost connection to host.");
-                  setAppState('MENU');
-              });
-            });
-
-            peer.on('error', (err) => {
-                showError("Could not connect: " + err.message);
-                setAppState('MENU');
-            });
-          };
-
-          const broadcastState = (stateToBroadcast) => {
-            if (gameMode === 'SINGLE') {
-               // In single player, just update local human view
-               if (stateToBroadcast.hands['human']) {
-                  setMyHand(stateToBroadcast.hands['human']);
-               }
-               return;
-            }
-
-            const hostId = stateToBroadcast.players[0]?.id;
-            
-            stateToBroadcast.players.forEach(p => {
-              if (p.id !== hostId) {
-                const conn = connectionsRef.current[p.id];
-                if (conn && conn.open) {
-                  const scrubbedState = { ...stateToBroadcast };
-                  scrubbedState.hands = {}; // Hide all other hands from network payloads
-                  conn.send({ 
-                      type: 'STATE_UPDATE', 
-                      state: scrubbedState, 
-                      hand: stateToBroadcast.hands[p.id] || []
-                  });
-                }
-              }
-            });
-            
-            // Update host's own local view of their hand
-            if (hostId && stateToBroadcast.hands[hostId]) {
-               setMyHand(stateToBroadcast.hands[hostId]);
-            }
-          };
-
-          const sendAction = (action, payload, overrideId = null) => {
-            const actorId = overrideId || playerId;
-            
-            if (isHost || gameMode === 'SINGLE') {
-              handleClientAction(actorId, action, payload);
-            } else {
-              const conn = hostConnRef.current;
-              if (conn && conn.open) {
-                conn.send({ type: 'ACTION', action, payload });
-              }
-            }
-          };
-
-          // --- Host Game Logic ---
-
-          const handleClientAction = (peerId, action, payload) => {
-            const currentState = gameStateRef.current;
-            let newState = { ...currentState };
-            
-            const addLog = (msg) => {
-              newState.actionLog = [...newState.actionLog, msg].slice(-8); // Keep last 8 messages
-            };
-
-            const player = newState.players.find(p => p.id === peerId);
-            if (!player) return;
-
-            if (action === 'PLAY_CARDS' && newState.phase === 'PLAY' && newState.players[newState.turnIndex].id === peerId) {
-              const { cards } = payload;
-              
-              // Remove from hand and add to center
-              newState.hands[peerId] = newState.hands[peerId].filter(c => !cards.some(pc => pc.id === c.id));
-              newState.centerPile = [...newState.centerPile, ...cards];
-              newState.lastPlay = { peerId, cards, rankClaimed: RANKS[newState.currentRankIndex], count: cards.length };
-              
-              // Move to Challenge Phase and Advance Turn
-              newState.phase = 'CHALLENGE';
-              newState.turnIndex = (newState.turnIndex + 1) % newState.players.length;
-              newState.currentRankIndex = (newState.currentRankIndex + 1) % 13;
-              
-              newState.players = newState.players.map(p => p.id === peerId ? { ...p, cardCount: newState.hands[peerId].length } : p);
-              addLog(`${player.name} played ${cards.length} card(s) as ${newState.lastPlay.rankClaimed}s.`);
-            } 
-            else if (action === 'CALL_BS' && newState.phase === 'CHALLENGE' && newState.lastPlay.peerId !== peerId) {
-              newState.phase = 'RESOLUTION';
-              newState.bsCallerName = player.name;
-              newState.revealedCards = newState.lastPlay.cards;
-              
-              const isLie = newState.lastPlay.cards.some(c => c.rank !== newState.lastPlay.rankClaimed);
-              const loserId = isLie ? newState.lastPlay.peerId : peerId;
-              const loserName = newState.players.find(p => p.id === loserId).name;
-              
-              const msg = isLie 
-                 ? `LIE! ${loserName} picks up ${newState.centerPile.length} cards.`
-                 : `TRUTH! ${loserName} picks up ${newState.centerPile.length} cards.`;
-                 
-              newState.resolutionMessage = msg;
-              addLog(`${player.name} called BS!`);
-              addLog(msg);
-              
-              newState.hands[loserId] = [...newState.hands[loserId], ...newState.centerPile];
-              newState.hands[loserId].sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank));
-              newState.players = newState.players.map(p => p.id === loserId ? { ...p, cardCount: newState.hands[loserId].length } : p);
-
-              // Check for winner
-              const winningPlayer = newState.players.find(p => p.cardCount === 0);
-              if (winningPlayer) newState.winner = winningPlayer.name;
-            }
-            else if (action === 'PASS' && newState.phase === 'CHALLENGE') {
-               // Only the human triggers PASS explicitly to advance the game
-               addLog(`${player.name} passed.`);
-               const previousPlayerId = newState.lastPlay.peerId;
-               const previousPlayer = newState.players.find(p => p.id === previousPlayerId);
-               
-               if (previousPlayer && previousPlayer.cardCount === 0) {
-                 newState.winner = previousPlayer.name;
-                 newState.phase = 'GAME_OVER';
-               } else {
-                 newState.phase = 'PLAY';
-                 newState.lastPlay = null;
-               }
-            }
-            else if (action === 'CONTINUE' && newState.phase === 'RESOLUTION') {
-               if (newState.winner) {
-                 newState.phase = 'GAME_OVER';
-               } else {
-                 newState.centerPile = [];
-                 newState.phase = 'PLAY';
-                 newState.lastPlay = null;
-                 newState.revealedCards = [];
-                 newState.bsCallerName = null;
-               }
-            }
-
-            setGameState(newState);
-            broadcastState(newState);
-          };
-
-          const startGameHost = (forcedPlayers = null) => {
-            const deck = shuffleDeck(createDeck());
-            const hands = {};
-            const players = forcedPlayers || [...gameState.players];
-            
-            players.forEach(p => hands[p.id] = []);
-            deck.forEach((card, i) => {
-              hands[players[i % players.length].id].push(card);
-            });
-
-            Object.keys(hands).forEach(id => {
-              hands[id].sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank));
-            });
-
-            const newState = {
-              ...gameState,
-              hands,
-              players: players.map(p => ({ ...p, cardCount: hands[p.id].length })),
-              centerPile: [],
-              turnIndex: 0,
-              currentRankIndex: 0,
-              phase: 'PLAY',
-              actionLog: ['The game has started!'],
-              winner: null
-            };
-            
-            setGameState(newState);
-            broadcastState(newState);
-            setAppState('GAME');
-          };
-
-          // --- UI Handlers ---
-
-          const handlePlayClicked = () => {
-            if (selectedCards.length > 0) {
-              setIsAnimatingPlay(true);
-              setTimeout(() => {
-                sendAction('PLAY_CARDS', { cards: selectedCards });
-                setSelectedCards([]);
-                setIsAnimatingPlay(false);
-              }, 400); // Wait for the zoom/shrink animation
-            }
-          };
-
-          const toggleCardSelection = (card) => {
-            const myTurn = gameState.players[gameState.turnIndex]?.id === playerId;
-            if (gameState.phase !== 'PLAY' || !myTurn) return;
-            
-            if (selectedCards.find(c => c.id === card.id)) {
-              setSelectedCards(selectedCards.filter(c => c.id !== card.id));
-            } else if (selectedCards.length < 4) {
-              setSelectedCards([...selectedCards, card]);
-            }
-          };
-
-          // --- Render Helpers ---
-
-          const Card = ({ card, selected, onClick, faceDown = false, animating = false, revealed = false }) => (
-            <div 
-              onClick={onClick}
-              className={`relative w-14 h-20 md:w-20 md:h-28 cursor-pointer transition-all duration-300 ease-out
-                ${selected ? '-translate-y-4 shadow-2xl scale-105' : 'shadow-md hover:-translate-y-1'} 
-                ${animating ? 'translate-y-[-150px] scale-50 opacity-0' : ''}
-              `}
-              style={{ perspective: '1000px' }}
-            >
-               <div className={`w-full h-full rounded-lg card-flip-inner shadow-lg border border-gray-300 ${revealed || !faceDown ? '' : 'card-flip-flipped'}`}>
-                  {/* Front */}
-                  <div className="absolute inset-0 bg-white rounded-lg card-backface-hidden flex flex-col justify-between p-1 md:p-1.5">
-                    <div className={`self-start text-xs md:text-sm font-bold leading-none ${SUIT_COLORS[card.suit]}`}>{card.rank}</div>
-                    <div className={`text-2xl md:text-4xl self-center leading-none ${SUIT_COLORS[card.suit]}`}>{card.suit}</div>
-                    <div className={`self-end text-xs md:text-sm font-bold rotate-180 leading-none ${SUIT_COLORS[card.suit]}`}>{card.rank}</div>
-                  </div>
-                  
-                  {/* Back */}
-                  <div className="absolute inset-0 bg-red-800 rounded-lg card-backface-hidden flex items-center justify-center border-2 border-white/20 bg-[repeating-linear-gradient(45deg,transparent,transparent_5px,rgba(255,255,255,0.1)_5px,rgba(255,255,255,0.1)_10px)]" 
-                       style={{ transform: 'rotateY(180deg)' }}>
-                       <div className="w-6 h-6 md:w-8 md:h-8 rounded-full border-2 border-white/40 flex items-center justify-center text-white/60 text-[10px] md:text-xs font-black drop-shadow-md">BS</div>
-                  </div>
-               </div>
+    // --- Playing Card Component ---
+    const PlayingCard = ({ card, selected, onClick, faceDown = false, small = false }) => {
+      if (faceDown) {
+        return (
+          <div
+            className={`${small ? 'w-10 h-14' : 'w-16 h-24 md:w-20 md:h-28'} rounded-xl bg-gradient-to-br from-blue-700 via-indigo-800 to-slate-900 border-2 border-white/80 shadow-lg flex items-center justify-center select-none`}
+          >
+            <div className="w-4/5 h-4/5 border border-blue-300/40 rounded-lg flex items-center justify-center">
+              <span className="text-blue-200/50 text-xs font-black">BS</span>
             </div>
-          );
+          </div>
+        );
+      }
 
-          const Opponent = ({ player, isTurn, peerId }) => (
-            <div className={`flex flex-col items-center bg-black/30 p-2 md:p-4 rounded-2xl shadow-xl transition-all duration-300 border-2 ${isTurn ? 'border-yellow-400 bg-black/50 scale-105 animate-pulse-glow z-10' : 'border-white/10'}`}>
-              <div className={`font-black text-xs md:text-sm mb-2 px-3 py-1 rounded-full whitespace-nowrap ${isTurn ? 'bg-yellow-400 text-black' : 'bg-white/10 text-white'}`}>
-                 {player.name} {player.id === peerId ? '(You)' : ''}
-              </div>
-              <div className="flex -space-x-4 md:-space-x-6 drop-shadow-lg pointer-events-none">
-                 {Array.from({length: Math.min(player.cardCount, 5)}).map((_, i) => (
-                   <div key={i} className="w-8 h-12 md:w-12 md:h-16 rounded border border-white/30 bg-red-700 shadow-md transform rotate-[-5deg] bg-[repeating-linear-gradient(45deg,transparent,transparent_3px,rgba(255,255,255,0.1)_3px,rgba(255,255,255,0.1)_6px)]"></div>
-                 ))}
-                 {player.cardCount > 5 && (
-                   <div className="w-8 h-12 md:w-12 md:h-16 rounded border border-white/30 bg-red-900 shadow-md flex items-center justify-center text-white text-[10px] md:text-xs font-bold transform rotate-[5deg] z-10">
-                     +{player.cardCount - 5}
-                   </div>
-                 )}
-              </div>
-              <div className="text-emerald-200 mt-2 text-[10px] md:text-xs font-bold bg-black/40 px-2 py-1 rounded">{player.cardCount} cards</div>
-            </div>
-          );
+      return (
+        <button
+          type="button"
+          onClick={onClick}
+          className={`${small ? 'w-12 h-16 text-xs' : 'w-16 h-24 md:w-20 md:h-28 text-base md:text-lg'} rounded-xl bg-white border-2 ${
+            selected
+              ? 'border-yellow-400 -translate-y-4 shadow-[0_10px_25px_rgba(250,204,21,0.6)] ring-2 ring-yellow-300'
+              : 'border-slate-300 hover:-translate-y-2 shadow-lg'
+          } transition-all duration-150 flex flex-col justify-between p-1.5 md:p-2 font-black select-none cursor-pointer ${
+            card.isRed ? 'text-red-600' : 'text-slate-900'
+          }`}
+        >
+          <div className="flex flex-col items-start leading-none">
+            <span>{card.rank}</span>
+            <span className="text-xs md:text-sm">{card.suit}</span>
+          </div>
+          <div className="self-center text-xl md:text-2xl">{card.suit}</div>
+          <div className="flex flex-col items-end leading-none rotate-180">
+            <span>{card.rank}</span>
+            <span className="text-xs md:text-sm">{card.suit}</span>
+          </div>
+        </button>
+      );
+    };
 
-          // --- Views ---
-
-          if (appState === 'MENU') {
-            return (
-                <div className="min-h-screen bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-800 to-emerald-950 flex flex-col items-center justify-center p-4">
-                    {errorMessage && <div className="absolute top-8 bg-red-600 text-white px-6 py-3 rounded-full font-bold shadow-2xl animate-pop">{errorMessage}</div>}
-                    
-                    <div className="bg-slate-900 p-8 md:p-12 rounded-[2rem] shadow-2xl text-center border-[6px] border-emerald-700/50 max-w-xl w-full text-white relative mt-16">
-                        <img src="image_00c4ff.jpg" alt="Jshock" className="absolute -top-24 left-1/2 -translate-x-1/2 w-40 h-40 object-cover rounded-full border-8 border-emerald-700 shadow-2xl animate-bounce" />
-                        <h1 className="text-6xl md:text-7xl font-black mb-2 mt-8 text-transparent bg-clip-text bg-gradient-to-br from-yellow-300 to-yellow-600 drop-shadow-sm">B.S.</h1>
-                        <p className="text-emerald-400 font-bold tracking-widest uppercase text-sm mb-8">The Ultimate Game of Bluffing</p>
-                        
-                        <input 
-                          type="text" 
-                          placeholder="Enter Your Name" 
-                          value={playerName}
-                          onChange={e => setPlayerName(e.target.value)}
-                          className="w-full p-4 rounded-xl mb-6 text-black font-black text-xl text-center shadow-inner focus:outline-none focus:ring-4 focus:ring-emerald-500"
-                          maxLength={10}
-                        />
-
-                        <div className="flex flex-col gap-4 mt-4">
-                            <button onClick={initSinglePlayer} className="w-full p-4 bg-purple-600 hover:bg-purple-500 transition-colors font-black text-xl rounded-xl shadow-lg border-b-4 border-purple-800 active:border-b-0 active:translate-y-1">
-                                Play vs AI (Single Player)
-                            </button>
-                            
-                            <div className="flex items-center my-2">
-                               <div className="flex-1 h-px bg-slate-700"></div>
-                               <span className="px-4 text-slate-500 font-bold text-sm uppercase">MULTIPLAYER</span>
-                               <div className="flex-1 h-px bg-slate-700"></div>
-                            </div>
-
-                            <button onClick={initHost} className="w-full p-4 bg-emerald-600 hover:bg-emerald-500 transition-colors font-black text-xl rounded-xl shadow-lg border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1">
-                                Host Online Game
-                            </button>
-
-                            <div className="flex gap-2">
-                              <input 
-                                type="text" 
-                                placeholder="ROOM CODE" 
-                                value={roomCodeInput}
-                                onChange={e => setRoomCodeInput(e.target.value.toUpperCase())}
-                                className="w-2/3 p-4 rounded-xl text-black font-black text-xl text-center uppercase shadow-inner focus:outline-none focus:ring-4 focus:ring-blue-500"
-                                maxLength={5}
-                              />
-                              <button onClick={joinGame} className="w-1/3 p-4 bg-blue-600 hover:bg-blue-500 transition-colors font-black text-xl rounded-xl shadow-lg border-b-4 border-blue-800 active:border-b-0 active:translate-y-1">
-                                  Join
-                              </button>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-            );
-          }
-
-          if (appState === 'LOBBY') {
-            return (
-              <div className="min-h-screen bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-800 to-emerald-950 flex flex-col items-center justify-center p-4 relative overflow-hidden">
-                 <img src="image_00c4ff.jpg" alt="Jshock Background" className="absolute inset-0 w-full h-full object-cover opacity-10 pointer-events-none mix-blend-luminosity animate-pulse-glow" />
-                 <div className="bg-slate-900 p-8 md:p-12 rounded-[2rem] shadow-2xl text-center border-[6px] border-emerald-700/50 max-w-xl w-full text-white z-10 relative">
-                    <h2 className="text-4xl font-black mb-4 flex items-center justify-center gap-4">
-                        <img src="image_00c4ff.jpg" alt="Jshock" className="w-12 h-12 rounded-full border-2 border-emerald-400" /> 
-                        Lobby
-                        <img src="image_00c4ff.jpg" alt="Jshock" className="w-12 h-12 rounded-full border-2 border-emerald-400 scale-x-[-1]" /> 
-                    </h2>
-                    
-                    {isHost && (
-                       <div className="bg-black/40 p-4 rounded-xl mb-6 border border-white/10">
-                         <div className="text-emerald-400 text-sm font-bold uppercase tracking-widest mb-1">Room Code</div>
-                         <div className="text-yellow-400 text-5xl font-black tracking-widest">{roomCode}</div>
-                       </div>
-                    )}
-                    
-                    <div className="bg-slate-800 p-6 rounded-xl mb-8 text-left shadow-inner border border-white/5">
-                      <h3 className="font-bold text-emerald-400 mb-4 border-b border-white/10 pb-2 uppercase tracking-wide">Players ({gameState.players.length}/5)</h3>
-                      <div className="flex flex-col gap-2">
-                        {gameState.players.map(p => (
-                          <div key={p.id} className="text-lg font-bold bg-black/20 p-3 rounded-lg flex justify-between items-center">
-                            <span>{p.name}</span>
-                            {p.id === playerId && <span className="bg-emerald-600 text-xs px-2 py-1 rounded-full uppercase tracking-wider">You</span>}
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    {isHost ? (
-                      <button 
-                        onClick={startGameHost} 
-                        disabled={gameState.players.length < 2}
-                        className="w-full p-5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 disabled:opacity-50 disabled:cursor-not-allowed font-black text-2xl rounded-xl shadow-lg border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1 transition-all"
-                      >
-                          Start Game
-                      </button>
-                    ) : (
-                      <div className="text-emerald-400/80 italic font-bold text-lg animate-pulse">Waiting for host to start...</div>
-                    )}
-                 </div>
-              </div>
-            );
-          }
-
-          const myTurn = gameState.players[gameState.turnIndex]?.id === playerId;
-          const opponents = gameState.players.filter(p => p.id !== playerId);
-
+    // --- Error Boundary ---
+    class ErrorBoundary extends React.Component {
+      constructor(props) {
+        super(props);
+        this.state = { hasError: false, errorMsg: '' };
+      }
+      static getDerivedStateFromError(error) {
+        return { hasError: true, errorMsg: error?.message || 'Unexpected error' };
+      }
+      render() {
+        if (this.state.hasError) {
           return (
-            <div className="min-h-screen bg-slate-900 font-sans flex flex-col overflow-hidden select-none">
-              
-              {/* Top Notification Toast */}
-              {errorMessage && <div className="absolute top-4 left-1/2 -translate-x-1/2 z-50 bg-red-600 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pop">{errorMessage}</div>}
-
-              {/* BS Call Alert Animation */}
-      {gameState.phase === 'RESOLUTION' && gameState.bsCallerName && (
-        <div className="absolute inset-0 z-50 flex flex-col items-center justify-center pointer-events-none bg-black/40 backdrop-blur-sm animate-pop">
-           <img src="image_00c4ff.jpg" alt="Shocked Face" className="absolute bottom-0 md:-bottom-10 left-1/2 -translate-x-1/2 max-h-[60vh] object-contain drop-shadow-2xl animate-slideIn" style={{ zIndex: -1 }} />
-           <div className="bg-red-600 text-white font-black text-6xl md:text-8xl p-8 md:p-12 rounded-[3rem] shadow-[0_0_100px_rgba(220,38,38,0.8)] border-[6px] border-white rotate-[-5deg]">
-              BS!
-                   </div>
-                   <div className="mt-8 text-3xl md:text-5xl font-black text-white drop-shadow-lg bg-black/60 px-8 py-4 rounded-full border-2 border-red-500 text-center max-w-[90%]">
-                      {gameState.resolutionMessage}
-                   </div>
-                </div>
-              )}
-
-              {/* Header */}
-      <header className="bg-black/50 text-white p-2 md:p-3 flex justify-between items-center shadow-md z-20 backdrop-blur-md">
-        <h1 className="text-lg font-black tracking-widest">🃏 B.S. {gameMode === 'MULTI' && <span className="text-emerald-400 ml-2 font-mono text-sm border border-emerald-400/50 px-2 py-1 rounded">ROOM: {isHost ? roomCode : roomCodeInput}</span>}</h1>
-        <div className="text-sm font-bold text-slate-300">Playing as: <span className="text-white">{playerName}</span></div>
-      </header>
-
-              {/* Main Game Area */}
-              <div className="flex-1 flex flex-col relative p-2 md:p-4 gap-4 z-10">
-                
-                {/* The Poker Table */}
-                <div className="flex-1 flex flex-col relative bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-600 via-emerald-800 to-emerald-950 rounded-3xl shadow-[inset_0_0_80px_rgba(0,0,0,0.8)] border-[8px] border-amber-900/90 p-4 min-h-[450px] overflow-hidden">
-                   
-                   {/* Opponents Layout */}
-                   <div className="flex justify-center flex-wrap gap-3 md:gap-8 absolute top-4 left-0 right-0 px-2 z-10">
-                     {opponents.map(opp => (
-                        <Opponent key={opp.id} player={opp} isTurn={gameState.players[gameState.turnIndex]?.id === opp.id} peerId={playerId} />
-                     ))}
-                   </div>
-
-                   {/* Action Log Tracker */}
-                   <div className="absolute bottom-24 md:bottom-4 left-4 max-w-[180px] md:max-w-[250px] text-[10px] md:text-xs text-white/80 flex flex-col gap-1 pointer-events-none z-10">
-                      {gameState.actionLog.map((log, i) => (
-                         <div key={i} className="bg-black/60 px-3 py-1.5 rounded shadow animate-slideIn backdrop-blur-sm font-semibold">{log}</div>
-                      ))}
-                   </div>
-
-                   {/* Center Table Area */}
-                   <div className="flex-1 flex flex-col items-center justify-center mt-24 mb-24 z-10">
-                      <div className="bg-black/30 p-6 md:p-8 rounded-[2rem] backdrop-blur-md border border-white/10 flex flex-col items-center text-center shadow-2xl relative">
-                         
-                         <div className="absolute -top-6 bg-amber-600 text-white font-black text-xs md:text-sm uppercase tracking-widest px-6 py-2 rounded-full shadow-lg border-2 border-amber-400">
-                            Required Rank
-                         </div>
-                         
-                         <div className="text-5xl md:text-7xl font-black text-white mb-6 bg-black/40 px-10 py-3 rounded-2xl border border-white/5 drop-shadow-xl mt-2">
-                           {RANKS[gameState.currentRankIndex]}
-                         </div>
-                         
-                         <div className="relative w-24 h-36 md:w-32 md:h-44 flex items-center justify-center">
-                            {gameState.phase === 'RESOLUTION' && gameState.revealedCards.length > 0 ? (
-                               <div className="flex justify-center -space-x-8 md:-space-x-12 animate-pop">
-                                 {gameState.revealedCards.map((card, i) => (
-                                   <Card key={i} card={card} revealed={true} faceDown={false} />
-                                 ))}
-                               </div>
-                            ) : gameState.centerPile.length > 0 ? (
-                              <div className="absolute inset-0 bg-red-700 rounded-xl border-2 border-white/30 shadow-2xl flex items-center justify-center flex-col transform rotate-[-3deg] transition-all hover:rotate-0 hover:scale-105 duration-300">
-                                <div className="absolute inset-0 bg-[repeating-linear-gradient(45deg,transparent,transparent_5px,rgba(255,255,255,0.1)_5px,rgba(255,255,255,0.1)_10px)] rounded-xl pointer-events-none"></div>
-                                <span className="text-white font-black text-5xl md:text-6xl drop-shadow-md z-10">{gameState.centerPile.length}</span>
-                                <span className="text-red-200 text-xs md:text-sm font-bold z-10 uppercase tracking-widest mt-1">Cards</span>
-                              </div>
-                            ) : (
-                              <div className="absolute inset-0 border-4 border-dashed border-white/20 rounded-xl flex items-center justify-center text-white/40 text-xs md:text-sm text-center p-2 font-bold uppercase tracking-widest">Pile Empty</div>
-                            )}
-                         </div>
-
-                         <div className="mt-8 text-white font-bold h-[32px] bg-black/50 px-6 py-1.5 rounded-full text-sm tracking-wide">
-                            {gameState.phase === 'PLAY' 
-                                ? (myTurn ? "Play cards matching the rank!" : `Waiting for ${gameState.players[gameState.turnIndex]?.name}...`)
-                                : gameState.phase === 'CHALLENGE' ? "Did they lie? Call BS or Pass!" : "Resolving Challenge..."}
-                         </div>
-                      </div>
-                   </div>
-
-                   {/* Controls Overlay */}
-                   <div className="absolute bottom-6 left-0 right-0 flex justify-center z-20 px-2">
-                      <div className="w-full flex justify-center gap-4">
-                        {gameState.phase === 'PLAY' && myTurn && (
-                          <button 
-                            onClick={handlePlayClicked}
-                            disabled={selectedCards.length === 0}
-                            className="px-8 py-3 md:px-12 md:py-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 disabled:grayscale text-white font-black text-lg md:text-xl rounded-full shadow-2xl border-2 border-blue-400 transition-transform active:scale-95 animate-pop"
-                          >
-                            Play {selectedCards.length} {selectedCards.length === 1 ? 'Card' : 'Cards'}
-                          </button>
-                        )}
-
-                        {gameState.phase === 'CHALLENGE' && (
-                           <div className="flex gap-4 animate-pop">
-                             {gameState.lastPlay?.peerId !== playerId && (
-                               <button 
-                                 onClick={() => sendAction('CALL_BS')}
-                                 className="px-6 py-3 md:px-10 md:py-4 bg-red-600 hover:bg-red-500 text-white font-black text-lg md:text-xl rounded-full shadow-[0_0_25px_rgba(220,38,38,0.8)] border-2 border-red-400 animate-pulse transition-transform hover:scale-105 active:scale-95"
-                               >
-                                 CALL B.S.!
-                               </button>
-                             )}
-                             {myTurn && (
-                               <button 
-                                 onClick={() => sendAction('PASS')}
-                                 className="px-6 py-3 md:px-8 md:py-4 bg-slate-700 hover:bg-slate-600 text-white font-bold text-lg rounded-full shadow-xl border-2 border-slate-500 transition-transform hover:scale-105 active:scale-95"
-                               >
-                                 Pass & Continue
-                               </button>
-                             )}
-                           </div>
-                        )}
-                        
-                        {gameState.phase === 'RESOLUTION' && (
-                          isHost ? (
-                            <button 
-                              onClick={() => sendAction('CONTINUE')}
-                              className="px-8 py-3 md:px-12 md:py-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-lg md:text-xl rounded-full shadow-2xl border-2 border-emerald-400 animate-pop transition-transform hover:scale-105 active:scale-95"
-                            >
-                              Next Turn
-                            </button>
-                          ) : (
-                            <div className="px-8 py-3 md:px-12 md:py-4 bg-black/60 text-white/80 font-bold text-lg rounded-full animate-pulse backdrop-blur-sm border border-white/10">
-                              Waiting for Host...
-                            </div>
-                          )
-                        )}
-                      </div>
-                   </div>
-                </div>
-
-              </div>
-
-              {/* Bottom Player Hand Area */}
-              <div className={`bg-slate-950 p-2 md:p-4 pb-6 shadow-[0_-15px_30px_rgba(0,0,0,0.8)] z-20 relative`}>
-                <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-emerald-500 to-transparent opacity-30"></div>
-                <div className="max-w-6xl mx-auto pt-2">
-                  <div className="flex justify-between text-emerald-400 mb-3 font-black px-2 text-sm tracking-widest uppercase">
-                    <span>Your Hand ({myHand.length} cards)</span>
-                  </div>
-                  
-                  <div className="flex flex-wrap justify-center gap-x-[-1rem] md:gap-x-[-1.5rem] gap-y-3 hover:gap-x-0 transition-all duration-500 px-4 min-h-[6rem]">
-                     {myHand.map((card) => {
-                       const isSelected = selectedCards.some(c => c.id === card.id);
-                       return (
-                         <Card 
-                           key={card.id}
-                           card={card} 
-                           selected={isSelected}
-                           animating={isSelected && isAnimatingPlay}
-                           onClick={() => toggleCardSelection(card)}
-                         />
-                       );
-                     })}
-                  </div>
-                </div>
-              </div>
-
-              {/* Game Over Modal */}
-              {gameState.phase === 'GAME_OVER' && (
-                <div className="fixed inset-0 bg-black/90 backdrop-blur-md flex items-center justify-center z-50 p-4">
-                   <div className="bg-slate-900 border-4 border-yellow-500 rounded-[3rem] p-12 text-center shadow-[0_0_100px_rgba(234,179,8,0.3)] animate-pop max-w-lg w-full">
-                      <div className="text-8xl mb-6 drop-shadow-xl animate-bounce">🏆</div>
-                      <h2 className="text-5xl font-black text-white mb-4 tracking-widest">GAME OVER</h2>
-                      <div className="text-3xl text-yellow-400 mb-10 font-bold">
-                         <span className="text-white">Winner:</span> {gameState.winner}
-                      </div>
-                      <button 
-                        onClick={() => window.location.reload()} 
-                        className="w-full py-4 bg-slate-700 hover:bg-slate-600 text-white font-black text-xl rounded-xl transition-colors"
-                      >
-                        Back to Main Menu
-                      </button>
-                   </div>
-                </div>
-              )}
-
+            <div className="min-h-screen bg-slate-950 text-white flex flex-col items-center justify-center p-6 text-center">
+              <h2 className="text-3xl font-black text-red-500 mb-3">Oops! Something went wrong</h2>
+              <p className="text-slate-300 mb-6 max-w-md">{this.state.errorMsg}</p>
+              <button
+                onClick={() => window.location.reload()}
+                className="px-6 py-3 bg-emerald-600 hover:bg-emerald-500 rounded-xl font-bold"
+              >
+                Reload Game
+              </button>
             </div>
           );
         }
+        return this.props.children;
+      }
+    }
 
-        const root = ReactDOM.createRoot(document.getElementById('root'));
-        root.render(<BSGame />);
-    </script>
+    // --- Main Game Component ---
+    function App() {
+      const [appState, setAppState] = useState('MENU'); // MENU, LOBBY, GAME
+      const [gameMode, setGameMode] = useState('SINGLE'); // SINGLE, MULTI
+      const [playerName, setPlayerName] = useState('');
+      const [roomCode, setRoomCode] = useState('');
+      const [joinCodeInput, setJoinCodeInput] = useState('');
+      const [botCount, setBotCount] = useState(3);
+      const [isHost, setIsHost] = useState(false);
+      const [playerId, setPlayerId] = useState('player-local');
+      const [errorMessage, setErrorMessage] = useState('');
+
+      // Synced Game State
+      const [gameState, setGameState] = useState({
+        players: [],
+        hands: {},
+        centerPile: [],
+        turnIndex: 0,
+        currentRankIndex: 0,
+        phase: 'WAITING', // WAITING, PLAY, CHALLENGE, RESOLUTION, GAME_OVER
+        lastPlay: null,
+        challengeDeadline: null,
+        actionLog: [],
+        winner: null,
+        resolutionMessage: '',
+        revealedCards: [],
+        bsCallerName: null,
+        stats: { bluffsCaught: 0, falseAlarms: 0, biggestPile: 0 }
+      });
+
+      const gameStateRef = useRef(gameState);
+      useEffect(() => { gameStateRef.current = gameState; }, [gameState]);
+
+      const peerRef = useRef(null);
+      const broadcastChannelRef = useRef(null);
+      const connectionsRef = useRef({});
+      const hostConnRef = useRef(null);
+      const isHostRef = useRef(false);
+      const gameModeRef = useRef('SINGLE');
+      const playerIdRef = useRef('player-local');
+
+      useEffect(() => { isHostRef.current = isHost; }, [isHost]);
+      useEffect(() => { gameModeRef.current = gameMode; }, [gameMode]);
+      useEffect(() => { playerIdRef.current = playerId; }, [playerId]);
+
+      // Local UI State
+      const [selectedCards, setSelectedCards] = useState([]);
+      const [myHand, setMyHand] = useState([]);
+      const [isConnecting, setIsConnecting] = useState(false);
+      const [isSandboxFallback, setIsSandboxFallback] = useState(false);
+      const [isMuted, setIsMuted] = useState(false);
+      const [showRules, setShowRules] = useState(false);
+      const [copiedCode, setCopiedCode] = useState(false);
+      const [challengeSecondsLeft, setChallengeSecondsLeft] = useState(5);
+      const [activeEmotes, setActiveEmotes] = useState({});
+      const nameInputRef = useRef(null);
+      const connectTimeoutRef = useRef(null);
+      const isMutedRef = useRef(false);
+      useEffect(() => { isMutedRef.current = isMuted; }, [isMuted]);
+
+      // Check whether external WebSockets are permitted (blocked in Canvas Preview, allowed on GitHub Pages)
+      const canUseExternalWebSockets = () => {
+        try {
+          if (typeof window.WebSocket === 'undefined') return false;
+          const testWs = new WebSocket('wss://0.peerjs.com:443/peerjs');
+          testWs.onopen = () => { try { testWs.close(); } catch (e) {} };
+          testWs.onerror = () => { try { testWs.close(); } catch (e) {} };
+          try { testWs.close(); } catch (e) {}
+          return true;
+        } catch (err) {
+          return false;
+        }
+      };
+
+      const showError = (msg) => {
+        setErrorMessage(msg);
+        setTimeout(() => setErrorMessage(''), 4000);
+      };
+
+      const addLog = (stateObj, text) => {
+        stateObj.actionLog = [text, ...(stateObj.actionLog || [])].slice(0, 8);
+      };
+
+      const broadcastState = (stateObj) => {
+        if (gameModeRef.current !== 'MULTI' || !isHostRef.current) return;
+        const myId = playerIdRef.current;
+        if (stateObj.hands[myId]) {
+          setMyHand([...stateObj.hands[myId]]);
+        }
+        const sanitizedState = { ...stateObj, hands: {} };
+
+        if (broadcastChannelRef.current) {
+          broadcastChannelRef.current.postMessage({
+            type: 'STATE_UPDATE',
+            state: sanitizedState,
+            hands: stateObj.hands
+          });
+          return;
+        }
+
+        Object.entries(connectionsRef.current).forEach(([peerId, conn]) => {
+          if (conn && conn.open) {
+            conn.send({
+              type: 'STATE_UPDATE',
+              state: sanitizedState,
+              hand: stateObj.hands[peerId] || []
+            });
+          }
+        });
+      };
+
+      const triggerLocalEmote = (senderId, emoji, label) => {
+        playSoundEffect('emote', isMutedRef.current);
+        const emoteId = Date.now() + Math.random();
+        setActiveEmotes(prev => ({ ...prev, [senderId]: { emoji, label, id: emoteId } }));
+        setTimeout(() => {
+          setActiveEmotes(prev => {
+            if (prev[senderId]?.id !== emoteId) return prev;
+            const copy = { ...prev };
+            delete copy[senderId];
+            return copy;
+          });
+        }, 2600);
+      };
+
+      const sendEmote = (emoji, label) => {
+        const myId = playerIdRef.current;
+        triggerLocalEmote(myId, emoji, label);
+        if (gameModeRef.current === 'MULTI') {
+          if (broadcastChannelRef.current) {
+            broadcastChannelRef.current.postMessage({ type: 'EMOTE', senderId: myId, emoji, label });
+          } else if (isHostRef.current) {
+            Object.values(connectionsRef.current).forEach(conn => {
+              if (conn && conn.open) conn.send({ type: 'EMOTE', senderId: myId, emoji, label });
+            });
+          } else if (hostConnRef.current && hostConnRef.current.open) {
+            hostConnRef.current.send({ type: 'EMOTE', senderId: myId, emoji, label });
+          }
+        }
+      };
+
+      // --- Challenge Countdown & Auto-Pass ---
+      useEffect(() => {
+        if (appState !== 'GAME' || gameState.phase !== 'CHALLENGE' || !gameState.challengeDeadline) return;
+
+        const interval = setInterval(() => {
+          const remainingMs = gameStateRef.current.challengeDeadline - Date.now();
+          const secs = Math.max(0, Math.ceil(remainingMs / 1000));
+          setChallengeSecondsLeft(secs);
+
+          if (remainingMs <= 0 && (isHostRef.current || gameModeRef.current === 'SINGLE')) {
+            clearInterval(interval);
+            const nextPlayerId = gameStateRef.current.players[gameStateRef.current.turnIndex]?.id;
+            if (gameStateRef.current.phase === 'CHALLENGE' && nextPlayerId) {
+              handleClientAction(nextPlayerId, 'PASS');
+            }
+          }
+        }, 200);
+
+        return () => clearInterval(interval);
+      }, [gameState.phase, gameState.challengeDeadline, appState]);
+
+      // --- Smart AI Bot Logic ---
+      useEffect(() => {
+        if (appState !== 'GAME' || gameMode !== 'SINGLE') return;
+
+        const currentState = gameStateRef.current;
+        const currentPlayer = currentState.players[currentState.turnIndex];
+        if (!currentPlayer) return;
+
+        const isBotTurn = currentPlayer.id.startsWith('bot-');
+
+        // 1. Bot plays cards on its turn
+        if (currentState.phase === 'PLAY' && isBotTurn) {
+          const timer = setTimeout(() => {
+            const freshState = gameStateRef.current;
+            if (freshState.phase !== 'PLAY') return;
+            const botHand = freshState.hands[currentPlayer.id];
+            if (!botHand || botHand.length === 0) return;
+
+            const persona = BOT_PERSONAS[currentPlayer.name] || { bluffRate: 0.3 };
+            const requiredRank = RANKS[freshState.currentRankIndex];
+            const matchingCards = botHand.filter(c => c.rank === requiredRank);
+
+            let cardsToPlay = [];
+            const wantsToBluff = matchingCards.length === 0 || (botHand.length > 2 && Math.random() < persona.bluffRate);
+
+            if (!wantsToBluff && matchingCards.length > 0) {
+              cardsToPlay = matchingCards.slice(0, Math.min(matchingCards.length, 4));
+            } else {
+              const nonMatching = botHand.filter(c => c.rank !== requiredRank);
+              const pool = nonMatching.length > 0 ? nonMatching : botHand;
+              const maxBluff = currentPlayer.name === 'Bot Charlie' ? Math.min(3, pool.length) : Math.min(2, pool.length);
+              const numCards = Math.floor(Math.random() * maxBluff) + 1;
+              cardsToPlay = pool.slice(0, numCards);
+            }
+            sendAction('PLAY_CARDS', { cards: cardsToPlay }, currentPlayer.id);
+          }, 1300);
+          return () => clearTimeout(timer);
+        }
+
+        // 2. Smart Bot BS Detection
+        if (currentState.phase === 'CHALLENGE' && currentState.lastPlay) {
+          const bots = currentState.players.filter(p => p.id.startsWith('bot-') && p.id !== currentState.lastPlay.peerId);
+          let callingBot = null;
+
+          for (const bot of bots) {
+            const botHand = currentState.hands[bot.id] || [];
+            const knownOfRank = botHand.filter(c => c.rank === currentState.lastPlay.rankClaimed).length;
+            const persona = BOT_PERSONAS[bot.name] || { callRate: 0.15 };
+
+            if (knownOfRank + currentState.lastPlay.count > 4 && Math.random() < 0.92) {
+              callingBot = bot;
+              break;
+            }
+            const lastPlayer = currentState.players.find(p => p.id === currentState.lastPlay.peerId);
+            const bonusSuspicion = (lastPlayer && lastPlayer.cardCount === 0) ? 0.35 : (currentState.centerPile.length >= 6 ? 0.15 : 0);
+            if (Math.random() < (persona.callRate + bonusSuspicion)) {
+              callingBot = bot;
+              break;
+            }
+          }
+
+          if (callingBot) {
+            const callTimer = setTimeout(() => {
+              if (gameStateRef.current.phase === 'CHALLENGE') {
+                sendAction('CALL_BS', null, callingBot.id);
+              }
+            }, Math.random() * 1400 + 1000);
+            return () => clearTimeout(callTimer);
+          }
+        }
+      }, [gameState.phase, gameState.turnIndex, appState, gameMode]);
+
+      // --- Multiplayer Host & Join ---
+      const cleanupPeer = () => {
+        if (connectTimeoutRef.current) clearTimeout(connectTimeoutRef.current);
+        if (peerRef.current) {
+          try { peerRef.current.destroy(); } catch (e) {}
+          peerRef.current = null;
+        }
+        if (broadcastChannelRef.current) {
+          try { broadcastChannelRef.current.close(); } catch (e) {}
+          broadcastChannelRef.current = null;
+        }
+        connectionsRef.current = {};
+        hostConnRef.current = null;
+        setIsSandboxFallback(false);
+      };
+
+      const startSinglePlayer = () => {
+        const cleanName = playerName.trim() || 'Player 1';
+        setPlayerName(cleanName);
+        cleanupPeer();
+
+        setGameMode('SINGLE');
+        gameModeRef.current = 'SINGLE';
+        setIsHost(true);
+        isHostRef.current = true;
+        setPlayerId('player-local');
+        playerIdRef.current = 'player-local';
+
+        const botNames = ['Bot Alice', 'Bot Bob', 'Bot Charlie', 'Bot Dave'].slice(0, botCount);
+        const players = [
+          { id: 'player-local', name: cleanName, cardCount: 0 },
+          ...botNames.map((bName, idx) => ({ id: `bot-${idx}`, name: bName, cardCount: 0 }))
+        ];
+
+        startGameHost(players);
+      };
+
+      const handleClientJoin = (clientName, peerId) => {
+        const current = gameStateRef.current;
+        if (current.phase !== 'WAITING') {
+          const conn = connectionsRef.current[peerId];
+          if (conn && conn.open) conn.send({ type: 'ERROR', message: 'Game already in progress!' });
+          if (broadcastChannelRef.current) {
+            broadcastChannelRef.current.postMessage({ type: 'ERROR', targetId: peerId, message: 'Game already in progress!' });
+          }
+          return;
+        }
+        if (current.players.length >= 5) {
+          const conn = connectionsRef.current[peerId];
+          if (conn && conn.open) conn.send({ type: 'ERROR', message: 'Lobby is full (Max 5 players)!' });
+          if (broadcastChannelRef.current) {
+            broadcastChannelRef.current.postMessage({ type: 'ERROR', targetId: peerId, message: 'Lobby is full (Max 5 players)!' });
+          }
+          return;
+        }
+        if (current.players.some(p => p.id === peerId)) return;
+
+        const updatedPlayers = [...current.players, { id: peerId, name: clientName || 'Guest', cardCount: 0 }];
+        const newState = { ...current, players: updatedPlayers };
+        gameStateRef.current = newState;
+        setGameState(newState);
+        broadcastState(newState);
+      };
+
+      const initHost = () => {
+        const cleanName = playerName.trim();
+        if (!cleanName) {
+          showError('Please enter your name first!');
+          if (nameInputRef.current) nameInputRef.current.focus();
+          return;
+        }
+
+        cleanupPeer();
+        const code = generateRoomCode();
+        const hostPeerId = `bs-card-game-${code}`;
+
+        // If running inside Canvas Preview where WebSockets are blocked, use BroadcastChannel fallback cleanly
+        if (!canUseExternalWebSockets()) {
+          setIsSandboxFallback(true);
+          setRoomCode(code);
+          setGameMode('MULTI');
+          gameModeRef.current = 'MULTI';
+          setIsHost(true);
+          isHostRef.current = true;
+          setPlayerId(hostPeerId);
+          playerIdRef.current = hostPeerId;
+
+          const bc = new BroadcastChannel(`bs-room-${code}`);
+          broadcastChannelRef.current = bc;
+          bc.onmessage = (event) => {
+            const data = event.data || {};
+            if (data.type === 'JOIN') {
+              handleClientJoin(data.name, data.senderId);
+            } else if (data.type === 'ACTION') {
+              handleClientAction(data.senderId, data.action, data.payload);
+            } else if (data.type === 'EMOTE' && data.senderId !== hostPeerId) {
+              triggerLocalEmote(data.senderId, data.emoji, data.label);
+            }
+          };
+
+          const initial = {
+            ...gameStateRef.current,
+            players: [{ id: hostPeerId, name: cleanName, cardCount: 0 }],
+            phase: 'WAITING',
+            winner: null
+          };
+          gameStateRef.current = initial;
+          setGameState(initial);
+          setAppState('LOBBY');
+          return;
+        }
+
+        if (typeof Peer === 'undefined') {
+          showError('Multiplayer library still loading. Please try again in a second.');
+          return;
+        }
+
+        setIsConnecting(true);
+        connectTimeoutRef.current = setTimeout(() => {
+          setIsConnecting(false);
+          showError('Connection timed out. Please try hosting again.');
+          cleanupPeer();
+        }, 10000);
+
+        try {
+          const peer = new Peer(hostPeerId, {
+            config: {
+              iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+              ]
+            }
+          });
+          peerRef.current = peer;
+
+          peer.on('open', (id) => {
+            clearTimeout(connectTimeoutRef.current);
+            setIsConnecting(false);
+            setRoomCode(code);
+            setGameMode('MULTI');
+            gameModeRef.current = 'MULTI';
+            setIsHost(true);
+            isHostRef.current = true;
+            setPlayerId(id);
+            playerIdRef.current = id;
+
+            const initial = {
+              ...gameStateRef.current,
+              players: [{ id, name: cleanName, cardCount: 0 }],
+              phase: 'WAITING',
+              winner: null
+            };
+            gameStateRef.current = initial;
+            setGameState(initial);
+            setAppState('LOBBY');
+          });
+
+          peer.on('connection', (conn) => {
+            conn.on('data', (data) => {
+              if (data.type === 'JOIN') {
+                connectionsRef.current[conn.peer] = conn;
+                handleClientJoin(data.name, conn.peer);
+              } else if (data.type === 'ACTION') {
+                handleClientAction(conn.peer, data.action, data.payload);
+              } else if (data.type === 'EMOTE') {
+                triggerLocalEmote(data.senderId, data.emoji, data.label);
+                Object.values(connectionsRef.current).forEach(c => {
+                  if (c && c.open && c.peer !== conn.peer) {
+                    c.send({ type: 'EMOTE', senderId: data.senderId, emoji: data.emoji, label: data.label });
+                  }
+                });
+              }
+            });
+            conn.on('close', () => {
+              delete connectionsRef.current[conn.peer];
+            });
+          });
+
+          peer.on('error', (err) => {
+            clearTimeout(connectTimeoutRef.current);
+            setIsConnecting(false);
+            showError(`Network Error: ${err.type || 'Could not create room'}`);
+          });
+        } catch (err) {
+          clearTimeout(connectTimeoutRef.current);
+          setIsConnecting(false);
+          showError('Could not initialize online connection in this browser.');
+        }
+      };
+
+      const initJoin = () => {
+        const cleanName = playerName.trim();
+        const code = joinCodeInput.trim().toUpperCase();
+        if (!cleanName) {
+          showError('Please enter your name first!');
+          if (nameInputRef.current) nameInputRef.current.focus();
+          return;
+        }
+        if (code.length < 4) {
+          showError('Please enter a valid 5-letter Room Code!');
+          return;
+        }
+
+        cleanupPeer();
+
+        // Canvas Preview BroadcastChannel fallback
+        if (!canUseExternalWebSockets()) {
+          const myId = `guest-${Math.random().toString(36).slice(2, 8)}`;
+          setIsSandboxFallback(true);
+          setPlayerId(myId);
+          playerIdRef.current = myId;
+          setIsConnecting(true);
+
+          const bc = new BroadcastChannel(`bs-room-${code}`);
+          broadcastChannelRef.current = bc;
+          let joined = false;
+
+          connectTimeoutRef.current = setTimeout(() => {
+            if (!joined) {
+              setIsConnecting(false);
+              showError('No open room found with that code in this browser. Make sure the Host Lobby is open!');
+              cleanupPeer();
+            }
+          }, 3000);
+
+          bc.onmessage = (event) => {
+            const data = event.data || {};
+            if (data.type === 'STATE_UPDATE') {
+              if (!joined) {
+                joined = true;
+                clearTimeout(connectTimeoutRef.current);
+                setIsConnecting(false);
+                setRoomCode(code);
+                setGameMode('MULTI');
+                gameModeRef.current = 'MULTI';
+                setIsHost(false);
+                isHostRef.current = false;
+                setAppState('LOBBY');
+              }
+              const prevPhase = gameStateRef.current.phase;
+              gameStateRef.current = data.state;
+              setGameState(data.state);
+              if (data.hands && data.hands[myId]) setMyHand(data.hands[myId]);
+              if (data.state.phase !== 'WAITING') setAppState('GAME');
+              if (prevPhase !== data.state.phase) {
+                if (data.state.phase === 'CHALLENGE') playSoundEffect('play', isMutedRef.current);
+                if (data.state.phase === 'RESOLUTION') playSoundEffect('bs', isMutedRef.current);
+                if (data.state.phase === 'GAME_OVER') playSoundEffect('win', isMutedRef.current);
+              }
+            } else if (data.type === 'EMOTE' && data.senderId !== myId) {
+              triggerLocalEmote(data.senderId, data.emoji, data.label);
+            } else if (data.type === 'ERROR' && data.targetId === myId) {
+              clearTimeout(connectTimeoutRef.current);
+              setIsConnecting(false);
+              showError(data.message);
+              cleanupPeer();
+            }
+          };
+
+          bc.postMessage({ type: 'JOIN', senderId: myId, name: cleanName });
+          return;
+        }
+
+        if (typeof Peer === 'undefined') {
+          showError('Multiplayer library still loading. Please try again.');
+          return;
+        }
+
+        setIsConnecting(true);
+        connectTimeoutRef.current = setTimeout(() => {
+          setIsConnecting(false);
+          showError('Could not find room. Check the Room Code and make sure the Host is in the lobby!');
+          cleanupPeer();
+        }, 10000);
+
+        try {
+          const peer = new Peer({
+            config: {
+              iceServers: [
+                { urls: 'stun:stun.l.google.com:19302' },
+                { urls: 'stun:stun1.l.google.com:19302' }
+              ]
+            }
+          });
+          peerRef.current = peer;
+
+          peer.on('open', (myId) => {
+            setPlayerId(myId);
+            playerIdRef.current = myId;
+            const conn = peer.connect(`bs-card-game-${code}`, { reliable: true });
+            hostConnRef.current = conn;
+
+            conn.on('open', () => {
+              clearTimeout(connectTimeoutRef.current);
+              setIsConnecting(false);
+              setRoomCode(code);
+              setGameMode('MULTI');
+              gameModeRef.current = 'MULTI';
+              setIsHost(false);
+              isHostRef.current = false;
+              conn.send({ type: 'JOIN', name: cleanName });
+              setAppState('LOBBY');
+            });
+
+            conn.on('data', (data) => {
+              if (data.type === 'STATE_UPDATE') {
+                const prevPhase = gameStateRef.current.phase;
+                gameStateRef.current = data.state;
+                setGameState(data.state);
+                if (data.hand) setMyHand(data.hand);
+                if (data.state.phase !== 'WAITING') setAppState('GAME');
+                if (prevPhase !== data.state.phase) {
+                  if (data.state.phase === 'CHALLENGE') playSoundEffect('play', isMutedRef.current);
+                  if (data.state.phase === 'RESOLUTION') playSoundEffect('bs', isMutedRef.current);
+                  if (data.state.phase === 'GAME_OVER') playSoundEffect('win', isMutedRef.current);
+                }
+              } else if (data.type === 'EMOTE') {
+                triggerLocalEmote(data.senderId, data.emoji, data.label);
+              } else if (data.type === 'ERROR') {
+                showError(data.message);
+                setAppState('MENU');
+              }
+            });
+
+            conn.on('close', () => {
+              showError('Disconnected from Host.');
+              setAppState('MENU');
+            });
+          });
+
+          peer.on('error', () => {
+            clearTimeout(connectTimeoutRef.current);
+            setIsConnecting(false);
+            showError('Could not connect to Room Code. Check the code and try again!');
+          });
+        } catch (err) {
+          clearTimeout(connectTimeoutRef.current);
+          setIsConnecting(false);
+          showError('Could not initialize online connection in this browser.');
+        }
+      };
+
+      // --- Core Authoritative Game Actions ---
+      const sendAction = (action, payload = null, overrideId = null) => {
+        const actorId = overrideId || playerIdRef.current;
+        if (gameModeRef.current === 'SINGLE' || isHostRef.current) {
+          handleClientAction(actorId, action, payload);
+        } else if (broadcastChannelRef.current) {
+          broadcastChannelRef.current.postMessage({ type: 'ACTION', senderId: actorId, action, payload });
+        } else if (hostConnRef.current && hostConnRef.current.open) {
+          hostConnRef.current.send({ type: 'ACTION', action, payload });
+        }
+      };
+
+      const handleClientAction = (peerId, action, payload) => {
+        const current = gameStateRef.current;
+        const newState = {
+          ...current,
+          players: current.players.map(p => ({ ...p })),
+          hands: { ...current.hands },
+          centerPile: [...current.centerPile],
+          actionLog: [...(current.actionLog || [])],
+          stats: { ...(current.stats || { bluffsCaught: 0, falseAlarms: 0, biggestPile: 0 }) }
+        };
+
+        const player = newState.players.find(p => p.id === peerId);
+        if (!player) return;
+
+        if (action === 'PLAY_CARDS' && newState.phase === 'PLAY' && newState.players[newState.turnIndex]?.id === peerId) {
+          const { cards } = payload || {};
+          if (!cards || cards.length === 0) return;
+
+          newState.hands[peerId] = (newState.hands[peerId] || []).filter(c => !cards.some(pc => pc.id === c.id));
+          newState.centerPile = [...newState.centerPile, ...cards];
+          newState.lastPlay = {
+            peerId,
+            cards,
+            rankClaimed: RANKS[newState.currentRankIndex],
+            count: cards.length
+          };
+          newState.stats.biggestPile = Math.max(newState.stats.biggestPile, newState.centerPile.length);
+
+          newState.phase = 'CHALLENGE';
+          newState.challengeDeadline = Date.now() + 5500;
+          newState.turnIndex = (newState.turnIndex + 1) % newState.players.length;
+          newState.currentRankIndex = (newState.currentRankIndex + 1) % 13;
+
+          newState.players = newState.players.map(p =>
+            p.id === peerId ? { ...p, cardCount: newState.hands[peerId].length } : p
+          );
+          addLog(newState, `${player.name} played ${cards.length} card(s) as ${newState.lastPlay.rankClaimed}s.`);
+          playSoundEffect('play', isMutedRef.current);
+        } else if (action === 'CALL_BS' && newState.phase === 'CHALLENGE' && newState.lastPlay?.peerId !== peerId) {
+          if (!newState.lastPlay) return;
+          newState.phase = 'RESOLUTION';
+          newState.challengeDeadline = null;
+          newState.bsCallerName = player.name;
+          newState.revealedCards = newState.lastPlay.cards;
+
+          const isLie = newState.lastPlay.cards.some(c => c.rank !== newState.lastPlay.rankClaimed);
+          const loserId = isLie ? newState.lastPlay.peerId : peerId;
+          const loserName = newState.players.find(p => p.id === loserId)?.name || 'Unknown Player';
+
+          const msg = isLie
+            ? `LIE! ${loserName} picks up ${newState.centerPile.length} cards.`
+            : `TRUTH! ${loserName} picks up ${newState.centerPile.length} cards.`;
+
+          newState.resolutionMessage = msg;
+          if (isLie) newState.stats.bluffsCaught += 1;
+          else newState.stats.falseAlarms += 1;
+
+          addLog(newState, `${player.name} called BS!`);
+          addLog(newState, msg);
+          playSoundEffect('bs', isMutedRef.current);
+
+          newState.hands[loserId] = [...(newState.hands[loserId] || []), ...newState.centerPile];
+          newState.hands[loserId].sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank));
+          newState.players = newState.players.map(p =>
+            p.id === loserId ? { ...p, cardCount: newState.hands[loserId].length } : p
+          );
+
+          const winningPlayer = newState.players.find(p => p.cardCount === 0);
+          if (winningPlayer) newState.winner = winningPlayer.name;
+        } else if (action === 'PASS' && newState.phase === 'CHALLENGE') {
+          if (!newState.lastPlay) return;
+          newState.challengeDeadline = null;
+          const previousPlayerId = newState.lastPlay.peerId;
+          const previousPlayer = newState.players.find(p => p.id === previousPlayerId);
+          addLog(newState, `No BS called on ${previousPlayer?.name || 'play'}.`);
+
+          if (previousPlayer && previousPlayer.cardCount === 0) {
+            newState.winner = previousPlayer.name;
+            newState.phase = 'GAME_OVER';
+            playSoundEffect('win', isMutedRef.current);
+          } else {
+            newState.phase = 'PLAY';
+            newState.lastPlay = null;
+          }
+        } else if (action === 'CONTINUE' && newState.phase === 'RESOLUTION') {
+          if (newState.winner) {
+            newState.phase = 'GAME_OVER';
+            playSoundEffect('win', isMutedRef.current);
+          } else {
+            newState.centerPile = [];
+            newState.phase = 'PLAY';
+            newState.lastPlay = null;
+            newState.revealedCards = [];
+            newState.bsCallerName = null;
+          }
+        }
+
+        gameStateRef.current = newState;
+        setGameState(newState);
+        if (gameModeRef.current === 'SINGLE') {
+          setMyHand([...(newState.hands['player-local'] || [])]);
+        } else {
+          broadcastState(newState);
+        }
+      };
+
+      const startGameHost = (forcedPlayers = null) => {
+        const deck = shuffleDeck(createDeck());
+        const hands = {};
+        const players = Array.isArray(forcedPlayers) ? forcedPlayers : [...gameStateRef.current.players];
+
+        players.forEach(p => { hands[p.id] = []; });
+        deck.forEach((card, i) => {
+          hands[players[i % players.length].id].push(card);
+        });
+
+        Object.keys(hands).forEach(id => {
+          hands[id].sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank));
+        });
+
+        const newState = {
+          ...gameStateRef.current,
+          hands,
+          players: players.map(p => ({ ...p, cardCount: hands[p.id].length })),
+          centerPile: [],
+          turnIndex: 0,
+          currentRankIndex: 0,
+          phase: 'PLAY',
+          lastPlay: null,
+          challengeDeadline: null,
+          revealedCards: [],
+          bsCallerName: null,
+          resolutionMessage: '',
+          actionLog: ['The game has started!'],
+          winner: null,
+          stats: { bluffsCaught: 0, falseAlarms: 0, biggestPile: 0 }
+        };
+
+        gameStateRef.current = newState;
+        setGameState(newState);
+        setSelectedCards([]);
+
+        if (gameModeRef.current === 'SINGLE') {
+          setMyHand([...(hands['player-local'] || [])]);
+        } else {
+          broadcastState(newState);
+        }
+
+        setAppState('GAME');
+        playSoundEffect('card', isMutedRef.current);
+      };
+
+      const copyRoomCode = () => {
+        const textArea = document.createElement('textarea');
+        textArea.value = roomCode;
+        document.body.appendChild(textArea);
+        textArea.select();
+        try {
+          document.execCommand('copy');
+          setCopiedCode(true);
+          setTimeout(() => setCopiedCode(false), 2000);
+        } catch (e) {}
+        document.body.removeChild(textArea);
+      };
+
+      // --- Hand Selection & Sorting ---
+      const toggleCardSelection = (card) => {
+        const myTurn = gameState.players[gameState.turnIndex]?.id === playerId;
+        if (gameState.phase !== 'PLAY' || !myTurn) return;
+
+        if (selectedCards.find(c => c.id === card.id)) {
+          playSoundEffect('card', isMuted);
+          setSelectedCards(selectedCards.filter(c => c.id !== card.id));
+        } else if (selectedCards.length < 4) {
+          playSoundEffect('card', isMuted);
+          setSelectedCards([...selectedCards, card]);
+        }
+      };
+
+      const handlePlayClicked = () => {
+        if (selectedCards.length === 0) return;
+        const toPlay = [...selectedCards];
+        setSelectedCards([]);
+        sendAction('PLAY_CARDS', { cards: toPlay });
+      };
+
+      const sortHandByRank = () => {
+        playSoundEffect('card', isMuted);
+        setMyHand(prev => [...prev].sort((a, b) => RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank)));
+      };
+
+      const sortHandBySuit = () => {
+        playSoundEffect('card', isMuted);
+        setMyHand(prev => [...prev].sort((a, b) => {
+          const sDiff = SUITS.indexOf(a.suit) - SUITS.indexOf(b.suit);
+          return sDiff !== 0 ? sDiff : RANKS.indexOf(a.rank) - RANKS.indexOf(b.rank);
+        }));
+      };
+
+      // --- Sub-Components ---
+      const Opponent = ({ player, isTurn, peerId }) => {
+        const emote = activeEmotes[player.id];
+        const persona = BOT_PERSONAS[player.name];
+        return (
+          <div className={`relative flex flex-col items-center bg-black/30 p-2 md:p-4 rounded-2xl shadow-xl transition-all duration-300 border-2 ${isTurn ? 'border-yellow-400 bg-black/50 scale-105 animate-pulse-glow z-10' : 'border-white/10'}`}>
+            {emote && (
+              <div className="absolute -top-9 bg-white text-slate-900 font-black text-xs px-3 py-1 rounded-full shadow-xl border-2 border-yellow-400 whitespace-nowrap z-30 animate-emote">
+                {emote.emoji} {emote.label}
+              </div>
+            )}
+            <div className="text-3xl mb-1 drop-shadow-md">{getAvatar(player.name)}</div>
+            <div className={`font-black text-xs md:text-sm mb-1 px-3 py-1 rounded-full whitespace-nowrap flex items-center gap-1 ${isTurn ? 'bg-yellow-400 text-black' : 'bg-white/10 text-white'}`}>
+              {player.name} {player.id === peerId ? '(You)' : ''}
+            </div>
+            {persona && (
+              <div className="text-[10px] text-amber-300/90 font-bold uppercase tracking-wider mb-1">{persona.role}</div>
+            )}
+            <div className="flex -space-x-4 md:-space-x-6 drop-shadow-lg pointer-events-none">
+              {Array.from({ length: Math.min(player.cardCount, 7) }).map((_, idx) => (
+                <PlayingCard key={idx} faceDown small />
+              ))}
+            </div>
+            <div className="mt-2 text-xs font-black text-emerald-300">{player.cardCount} cards</div>
+          </div>
+        );
+      };
+
+      const RulesModal = () => !showRules ? null : (
+        <div className="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 flex items-center justify-center p-4" onClick={() => setShowRules(false)}>
+          <div className="bg-slate-900 border-4 border-emerald-500/60 rounded-3xl p-6 md:p-8 max-w-lg w-full text-white shadow-2xl animate-pop" onClick={e => e.stopPropagation()}>
+            <div className="flex justify-between items-center mb-4">
+              <h3 className="text-2xl font-black text-yellow-400">🃏 How to Play B.S.</h3>
+              <button onClick={() => setShowRules(false)} className="bg-slate-800 hover:bg-slate-700 px-3 py-1 rounded-full font-bold text-sm">✕</button>
+            </div>
+            <ul className="space-y-3 text-sm md:text-base text-slate-200 leading-relaxed">
+              <li><strong className="text-emerald-400">1. Goal:</strong> Be the first player to get rid of all your cards!</li>
+              <li><strong className="text-emerald-400">2. Rank Order:</strong> Turns go in strict rank order: <span className="font-mono text-yellow-300">A → 2 → 3 → ... → K → A</span>.</li>
+              <li><strong className="text-emerald-400">3. Tell the Truth or Bluff:</strong> On your turn, select 1–4 cards face-down and claim they match the required rank—even if you're lying!</li>
+              <li><strong className="text-emerald-400">4. Call B.S.!:</strong> After every play, players have <strong>5 seconds</strong> to slam <strong>CALL B.S.!</strong> If the player lied, they pick up the entire center pile. If they told the truth, the caller picks up the pile!</li>
+            </ul>
+            <button onClick={() => setShowRules(false)} className="mt-6 w-full py-3 bg-emerald-600 hover:bg-emerald-500 font-black rounded-xl">Got It!</button>
+          </div>
+        </div>
+      );
+
+      // --- MENU VIEW ---
+      if (appState === 'MENU') {
+        return (
+          <div className="min-h-screen bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-800 to-emerald-950 flex flex-col items-center justify-center p-4">
+            <RulesModal />
+            {errorMessage && (
+              <div className="fixed top-6 left-1/2 -translate-x-1/2 bg-red-600 text-white px-6 py-3 rounded-full font-bold shadow-2xl animate-pop z-50 text-center">
+                {errorMessage}
+              </div>
+            )}
+
+            <div className="absolute top-4 right-4 flex gap-2 z-20">
+              <button onClick={() => setShowRules(true)} className="bg-black/40 hover:bg-black/60 text-white font-bold px-4 py-2 rounded-full border border-white/10 text-sm">? Rules</button>
+              <button onClick={() => setIsMuted(!isMuted)} className="bg-black/40 hover:bg-black/60 text-white font-bold px-4 py-2 rounded-full border border-white/10 text-sm">{isMuted ? '🔇 Muted' : '🔊 SFX On'}</button>
+            </div>
+
+            <div className="bg-slate-900 p-6 md:p-10 rounded-[2rem] shadow-2xl text-center border-[6px] border-emerald-700/50 max-w-xl w-full text-white relative mt-6">
+              {/* Still Jshock Portrait on Main Screen */}
+              <div className="flex justify-center mb-3">
+                <JshockPortrait
+                  alt="Jshock"
+                  className="w-28 h-28 md:w-36 md:h-36 object-cover rounded-3xl border-4 border-yellow-400 shadow-2xl"
+                />
+              </div>
+
+              <h1 className="text-4xl md:text-5xl font-black text-white tracking-wider mb-1">🃏 B.S.</h1>
+              <p className="text-emerald-400 font-bold text-sm md:text-base mb-6">Bluff your friends or outsmart the AI!</p>
+
+              {/* Name Input */}
+              <div className="mb-5 text-left">
+                <label className="block text-xs font-black uppercase tracking-widest text-slate-400 mb-2">Enter Your Name</label>
+                <input
+                  ref={nameInputRef}
+                  type="text"
+                  maxLength={14}
+                  placeholder="Your Name..."
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  className="w-full p-4 rounded-xl bg-slate-800 border-2 border-slate-700 focus:border-emerald-400 focus:outline-none text-white font-bold text-lg"
+                />
+              </div>
+
+              {/* Single Player vs AI Section */}
+              <div className="bg-black/30 p-4 rounded-2xl border border-white/10 mb-5">
+                <div className="flex items-center justify-between mb-3">
+                  <span className="font-black text-sm uppercase tracking-wider text-yellow-400">Single Player vs AI</span>
+                  <div className="flex items-center gap-1">
+                    {[1, 2, 3, 4].map(n => (
+                      <button
+                        key={n}
+                        type="button"
+                        onClick={() => setBotCount(n)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-black ${botCount === n ? 'bg-yellow-400 text-black' : 'bg-slate-800 text-slate-300'}`}
+                      >
+                        {n} Bot{n > 1 ? 's' : ''}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={startSinglePlayer}
+                  className="w-full py-3.5 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-lg rounded-xl shadow-lg border-b-4 border-emerald-800 active:border-b-0 active:translate-y-0.5 transition-all"
+                >
+                  Play vs AI Bots
+                </button>
+              </div>
+
+              {/* Multiplayer Section */}
+              <div className="bg-black/30 p-4 rounded-2xl border border-white/10">
+                <div className="font-black text-sm uppercase tracking-wider text-sky-400 mb-3 text-left">Online Multiplayer (2–5 Players)</div>
+                <button
+                  type="button"
+                  onClick={initHost}
+                  disabled={isConnecting}
+                  className="w-full py-3.5 mb-3 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 text-white font-black text-lg rounded-xl shadow-lg border-b-4 border-indigo-900 active:border-b-0 active:translate-y-0.5 transition-all"
+                >
+                  {isConnecting ? 'Creating Room...' : 'Host Online Game'}
+                </button>
+
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    maxLength={5}
+                    placeholder="ROOM CODE"
+                    value={joinCodeInput}
+                    onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase())}
+                    className="w-1/2 p-3 rounded-xl bg-slate-800 border-2 border-slate-700 focus:border-sky-400 focus:outline-none text-white font-black tracking-widest text-center uppercase"
+                  />
+                  <button
+                    type="button"
+                    onClick={initJoin}
+                    disabled={isConnecting}
+                    className="w-1/2 py-3 bg-amber-500 hover:bg-amber-400 disabled:opacity-50 text-slate-950 font-black text-base rounded-xl shadow-lg border-b-4 border-amber-700 active:border-b-0 active:translate-y-0.5 transition-all"
+                  >
+                    {isConnecting ? 'Joining...' : 'Join Room'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      }
+
+      // --- LOBBY VIEW ---
+      if (appState === 'LOBBY') {
+        return (
+          <div className="min-h-screen bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-800 to-emerald-950 flex flex-col items-center justify-center p-4 text-white">
+            {errorMessage && (
+              <div className="fixed top-6 bg-red-600 text-white px-6 py-3 rounded-full font-bold shadow-2xl animate-pop z-50">
+                {errorMessage}
+              </div>
+            )}
+
+            <div className="bg-slate-900 p-8 md:p-10 rounded-[2rem] shadow-2xl border-[6px] border-emerald-700/50 max-w-lg w-full text-center relative overflow-hidden">
+              <h2 className="text-3xl font-black mb-2">Multiplayer Lobby</h2>
+              <p className="text-slate-400 text-sm mb-4">Share the room code so friends can join (2–5 players)</p>
+
+              {isSandboxFallback && (
+                <div className="bg-amber-500/15 border border-amber-400/40 text-amber-200 text-xs rounded-xl p-3 mb-4 text-left leading-relaxed">
+                  <strong>Canvas Preview Mode:</strong> External WebSockets are blocked inside this preview sandbox, so <strong>Local Tab Multiplayer</strong> is active (open this page in another tab to join with this room code). When hosted on <strong>GitHub Pages</strong>, full online multiplayer connects across devices automatically!
+                </div>
+              )}
+
+              <div className="bg-black/40 p-4 rounded-xl mb-6 border border-white/10">
+                <div className="text-emerald-400 text-xs font-bold uppercase tracking-widest mb-1">Room Code</div>
+                <div className="flex items-center justify-center gap-3">
+                  <div className="text-yellow-400 text-4xl md:text-5xl font-black tracking-widest">{roomCode}</div>
+                  <button
+                    type="button"
+                    onClick={copyRoomCode}
+                    className="bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold px-3 py-2 rounded-lg border border-white/10 uppercase"
+                  >
+                    {copiedCode ? 'Copied!' : 'Copy'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="space-y-2 mb-6 text-left">
+                <div className="text-xs font-black uppercase tracking-widest text-slate-400 mb-2">
+                  Connected Players ({gameState.players.length}/5)
+                </div>
+                {gameState.players.map((p, idx) => (
+                  <div key={p.id} className="flex items-center justify-between bg-slate-800/80 px-4 py-3 rounded-xl border border-white/10">
+                    <div className="flex items-center gap-3 font-bold">
+                      <span className="text-2xl">{getAvatar(p.name)}</span>
+                      <span>{p.name}</span>
+                    </div>
+                    <span className="text-xs font-black px-2.5 py-1 rounded-full bg-emerald-500/20 text-emerald-300">
+                      {idx === 0 ? 'HOST' : 'READY'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {isHost ? (
+                <button
+                  type="button"
+                  onClick={() => startGameHost()}
+                  disabled={gameState.players.length < 2}
+                  className="w-full p-4 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 disabled:opacity-50 disabled:cursor-not-allowed font-black text-xl rounded-xl shadow-lg border-b-4 border-emerald-800 active:border-b-0 active:translate-y-1 transition-all"
+                >
+                  {gameState.players.length < 2 ? 'Waiting for 1+ Friend...' : 'Start Game'}
+                </button>
+              ) : (
+                <div className="p-4 bg-black/40 rounded-xl text-emerald-400 font-bold animate-pulse">
+                  Waiting for Host to start the game...
+                </div>
+              )}
+
+              <button
+                type="button"
+                onClick={() => { cleanupPeer(); setAppState('MENU'); }}
+                className="mt-4 text-slate-400 hover:text-white text-sm font-bold"
+              >
+                ← Leave Lobby
+              </button>
+            </div>
+          </div>
+        );
+      }
+
+      // --- GAME TABLE VIEW ---
+      const currentTurnPlayer = gameState.players[gameState.turnIndex];
+      const myTurn = currentTurnPlayer?.id === playerId;
+      const requiredRank = RANKS[gameState.currentRankIndex];
+      const opponents = gameState.players.filter(p => p.id !== playerId);
+
+      return (
+        <div className="min-h-screen bg-slate-900 font-sans flex flex-col overflow-hidden select-none">
+          <RulesModal />
+
+          {errorMessage && (
+            <div className="fixed top-4 left-1/2 -translate-x-1/2 z-50 bg-red-600 text-white px-6 py-3 rounded-full shadow-2xl font-bold animate-pop">
+              {errorMessage}
+            </div>
+          )}
+
+          {/* BS Call Alert Animation */}
+          {gameState.phase === 'RESOLUTION' && gameState.bsCallerName && (
+            <div className="fixed inset-0 z-40 flex flex-col items-center justify-center pointer-events-none bg-black/40 backdrop-blur-sm animate-pop">
+              <JshockPortrait
+                alt="Shocked Face"
+                className="absolute bottom-0 md:-bottom-6 left-1/2 -translate-x-1/2 max-h-[55vh] w-auto object-contain drop-shadow-2xl animate-slideIn rounded-3xl"
+                style={{ zIndex: -1 }}
+              />
+              <div className="bg-red-600 text-white font-black text-6xl md:text-8xl p-8 md:p-12 rounded-[3rem] shadow-[0_0_100px_rgba(220,38,38,0.8)] border-[6px] border-white rotate-[-5deg]">
+                BS!
+              </div>
+            </div>
+          )}
+
+          {/* Header */}
+          <header className="bg-black/50 text-white p-2 md:p-3 flex justify-between items-center shadow-md z-20 backdrop-blur-md">
+            <h1 className="text-lg font-black tracking-widest">
+              🃏 B.S. {gameMode === 'MULTI' && <span className="text-emerald-400 ml-2 font-mono text-sm border border-emerald-400/50 px-2 py-1 rounded">ROOM: {roomCode}</span>}
+            </h1>
+            <div className="flex items-center gap-2 md:gap-4">
+              <div className="hidden md:flex items-center gap-3 text-xs font-bold bg-white/5 px-3 py-1 rounded-full border border-white/10">
+                <span className="text-emerald-400">Caught: {gameState.stats?.bluffsCaught || 0}</span>
+                <span className="text-amber-400">Max Pile: {gameState.stats?.biggestPile || 0}</span>
+              </div>
+              <button onClick={() => setShowRules(true)} className="bg-white/10 hover:bg-white/20 text-xs font-bold px-2.5 py-1 rounded-full">? Rules</button>
+              <button onClick={() => setIsMuted(!isMuted)} className="bg-white/10 hover:bg-white/20 text-xs font-bold px-2.5 py-1 rounded-full">{isMuted ? '🔇' : '🔊'}</button>
+              <div className="text-xs md:text-sm font-bold text-slate-300"><span className="text-white">{playerName}</span></div>
+            </div>
+          </header>
+
+          {/* Main Felt Table */}
+          <div className="flex-1 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-emerald-800 via-emerald-900 to-emerald-950 relative flex flex-col justify-between p-3 md:p-6">
+            {/* Opponents Row */}
+            <div className="flex flex-wrap justify-center gap-3 md:gap-6 z-10">
+              {opponents.map(opp => (
+                <Opponent
+                  key={opp.id}
+                  player={opp}
+                  isTurn={currentTurnPlayer?.id === opp.id}
+                  peerId={playerId}
+                />
+              ))}
+            </div>
+
+            {/* Center Pile & Status Area */}
+            <div className="flex-1 flex flex-col items-center justify-center relative my-4">
+              {/* Recent Action Log */}
+              <div className="hidden lg:block absolute left-4 top-2 bg-black/40 border border-white/10 rounded-2xl p-3 max-w-xs text-xs text-slate-200 space-y-1">
+                <div className="text-emerald-400 font-black uppercase tracking-wider mb-1">Table Log</div>
+                {(gameState.actionLog || []).slice(0, 4).map((entry, idx) => (
+                  <div key={idx} className={idx === 0 ? 'text-white font-bold' : 'text-slate-400'}>• {entry}</div>
+                ))}
+              </div>
+
+              {/* Current Target Rank Badge */}
+              <div className="bg-black/60 border-2 border-yellow-400/80 px-6 py-2 rounded-full mb-4 shadow-xl flex items-center gap-3">
+                <span className="text-xs font-black uppercase tracking-widest text-slate-300">Current Rank:</span>
+                <span className="text-2xl md:text-3xl font-black text-yellow-400">{requiredRank}s</span>
+              </div>
+
+              {/* Center Pile Stack */}
+              <div className="relative flex flex-col items-center justify-center">
+                {gameState.phase === 'RESOLUTION' && gameState.revealedCards?.length > 0 ? (
+                  <div className="flex gap-2 p-4 bg-black/60 rounded-2xl border-2 border-white/20 animate-pop z-50">
+                    {gameState.revealedCards.map(c => (
+                      <PlayingCard key={c.id} card={c} />
+                    ))}
+                  </div>
+                ) : (
+                  <div className="relative w-24 h-32 flex items-center justify-center">
+                    {gameState.centerPile.length === 0 ? (
+                      <div className="w-20 h-28 rounded-xl border-2 border-dashed border-white/25 flex items-center justify-center text-white/40 text-xs font-bold text-center p-2">
+                        Empty Pile
+                      </div>
+                    ) : (
+                      <>
+                        {Array.from({ length: Math.min(gameState.centerPile.length, 5) }).map((_, i) => (
+                          <div
+                            key={i}
+                            className="absolute"
+                            style={{ transform: `rotate(${(i - 2) * 6}deg) translateY(${-i * 2}px)` }}
+                          >
+                            <PlayingCard faceDown />
+                          </div>
+                        ))}
+                        <div className="absolute -bottom-6 bg-slate-950/90 text-yellow-400 text-xs font-black px-3 py-1 rounded-full border border-yellow-400/40 whitespace-nowrap">
+                          Pile: {gameState.centerPile.length} cards
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+
+                {/* Phase Prompt */}
+                <div className="mt-8 text-white font-bold min-h-[32px] bg-black/50 px-6 py-1.5 rounded-full text-sm tracking-wide text-center z-50">
+                  {gameState.phase === 'PLAY'
+                    ? (myTurn ? `Your turn! Play 1–4 cards as ${requiredRank}s!` : `Waiting for ${currentTurnPlayer?.name}...`)
+                    : gameState.phase === 'CHALLENGE'
+                      ? `Did they lie about ${gameState.lastPlay?.count} ${gameState.lastPlay?.rankClaimed}(s)? Auto-continuing in ${challengeSecondsLeft}s...`
+                      : gameState.resolutionMessage || 'Resolving Challenge...'}
+                </div>
+
+                {gameState.phase === 'CHALLENGE' && (
+                  <div className="w-48 h-2 bg-black/60 rounded-full overflow-hidden mt-3 border border-white/10">
+                    <div
+                      className="h-full bg-gradient-to-r from-yellow-400 to-red-500 transition-all duration-200"
+                      style={{ width: `${Math.min(100, (challengeSecondsLeft / 5) * 100)}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* Action Buttons Overlay */}
+            <div className="flex justify-center z-50 px-2 pb-2">
+              <div className="w-full flex justify-center gap-4">
+                {gameState.phase === 'PLAY' && myTurn && (
+                  <button
+                    type="button"
+                    onClick={handlePlayClicked}
+                    disabled={selectedCards.length === 0}
+                    className="px-8 py-3 md:px-12 md:py-4 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-500 hover:to-indigo-500 disabled:opacity-50 disabled:grayscale text-white font-black text-lg md:text-xl rounded-full shadow-2xl border-2 border-blue-400 transition-transform active:scale-95 animate-pop"
+                  >
+                    Play {selectedCards.length} {selectedCards.length === 1 ? 'Card' : 'Cards'} as {requiredRank}s
+                  </button>
+                )}
+
+                {gameState.phase === 'CHALLENGE' && (
+                  <div className="flex flex-wrap justify-center gap-3 animate-pop">
+                    {gameState.lastPlay?.peerId !== playerId && (
+                      <button
+                        type="button"
+                        onClick={() => sendAction('CALL_BS')}
+                        className="px-6 py-3 md:px-10 md:py-4 bg-red-600 hover:bg-red-500 text-white font-black text-lg md:text-xl rounded-full shadow-[0_0_25px_rgba(220,38,38,0.8)] border-2 border-red-400 animate-pulse transition-transform hover:scale-105 active:scale-95"
+                      >
+                        CALL B.S.!
+                      </button>
+                    )}
+                    {(myTurn || gameState.lastPlay?.peerId === playerId) && (
+                      <button
+                        type="button"
+                        onClick={() => sendAction('PASS')}
+                        className="px-5 py-3 md:px-7 md:py-4 bg-slate-700 hover:bg-slate-600 text-white font-bold text-base md:text-lg rounded-full shadow-xl border-2 border-slate-500 transition-transform hover:scale-105 active:scale-95"
+                      >
+                        {myTurn ? 'Pass & Play' : 'Skip Wait'}
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {gameState.phase === 'RESOLUTION' && (
+                  isHost ? (
+                    <button
+                      type="button"
+                      onClick={() => sendAction('CONTINUE')}
+                      className="px-8 py-3 md:px-12 md:py-4 bg-emerald-600 hover:bg-emerald-500 text-white font-black text-lg md:text-xl rounded-full shadow-2xl border-2 border-emerald-400 animate-pop transition-transform hover:scale-105 active:scale-95"
+                    >
+                      Next Turn
+                    </button>
+                  ) : (
+                    <div className="px-8 py-3 md:px-12 md:py-4 bg-black/60 text-white/80 font-bold text-lg rounded-full animate-pulse backdrop-blur-sm border border-white/10">
+                      Waiting for Host...
+                    </div>
+                  )
+                )}
+              </div>
+            </div>
+          </div>
+
+          {/* Bottom Player Hand Area */}
+          <div className="bg-slate-950 p-2 md:p-4 pb-6 shadow-[0_-15px_30px_rgba(0,0,0,0.8)] z-20 relative">
+            {activeEmotes[playerId] && (
+              <div className="absolute -top-10 left-8 bg-white text-slate-900 font-black text-sm px-4 py-1.5 rounded-full shadow-2xl border-2 border-emerald-400 animate-emote z-30">
+                {activeEmotes[playerId].emoji} {activeEmotes[playerId].label}
+              </div>
+            )}
+            <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-transparent via-emerald-500 to-transparent opacity-30"></div>
+            <div className="max-w-6xl mx-auto pt-2">
+              <div className="flex flex-wrap justify-between items-center gap-2 text-emerald-400 mb-3 px-2">
+                <span className="font-black text-sm tracking-widest uppercase flex items-center gap-2">
+                  <span className="text-2xl drop-shadow-md">{getAvatar(playerName)}</span> Your Hand ({myHand.length} cards)
+                </span>
+                <div className="flex items-center gap-1.5 bg-slate-900 px-2 py-1 rounded-full border border-white/10">
+                  {QUICK_EMOTES.map(e => (
+                    <button
+                      type="button"
+                      key={e.label}
+                      onClick={() => sendEmote(e.emoji, e.label)}
+                      title={e.label}
+                      className="hover:scale-125 active:scale-95 transition-transform text-base md:text-lg px-1"
+                    >
+                      {e.emoji}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex gap-2">
+                  <button type="button" onClick={sortHandByRank} className="bg-slate-800 hover:bg-slate-700 text-xs px-3 py-1.5 rounded shadow text-white font-bold border border-slate-600 transition-colors uppercase tracking-wider">Sort Rank</button>
+                  <button type="button" onClick={sortHandBySuit} className="bg-slate-800 hover:bg-slate-700 text-xs px-3 py-1.5 rounded shadow text-white font-bold border border-slate-600 transition-colors uppercase tracking-wider">Sort Suit</button>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap justify-center gap-1.5 md:gap-2 min-h-[6rem] pt-3">
+                {myHand.map(card => (
+                  <PlayingCard
+                    key={card.id}
+                    card={card}
+                    selected={!!selectedCards.find(c => c.id === card.id)}
+                    onClick={() => toggleCardSelection(card)}
+                  />
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Game Over Modal */}
+          {gameState.phase === 'GAME_OVER' && (
+            <div className="fixed inset-0 bg-black/90 backdrop-blur-md flex items-center justify-center z-50 p-4">
+              <div className="bg-slate-900 border-4 border-yellow-500 rounded-[3rem] p-8 md:p-12 text-center shadow-[0_0_100px_rgba(234,179,8,0.3)] animate-pop max-w-lg w-full">
+                <JshockPortrait
+                  alt="Jshock Game Over"
+                  className="w-36 h-36 md:w-44 md:h-44 mx-auto object-cover rounded-full border-8 border-yellow-500 shadow-2xl mb-6"
+                />
+                <h2 className="text-4xl md:text-5xl font-black text-white mb-2 tracking-widest">GAME OVER</h2>
+                <div className="text-2xl md:text-3xl text-yellow-400 mb-6 font-bold">
+                  <span className="text-white">Winner:</span> {gameState.winner}
+                </div>
+                <div className="grid grid-cols-3 gap-2 bg-black/40 p-4 rounded-2xl border border-white/10 mb-8 text-xs md:text-sm">
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase">Bluffs Caught</div>
+                    <div className="text-emerald-400 font-black text-xl">{gameState.stats?.bluffsCaught || 0}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase">False Alarms</div>
+                    <div className="text-red-400 font-black text-xl">{gameState.stats?.falseAlarms || 0}</div>
+                  </div>
+                  <div>
+                    <div className="text-slate-400 font-bold uppercase">Biggest Pile</div>
+                    <div className="text-yellow-400 font-black text-xl">{gameState.stats?.biggestPile || 0}</div>
+                  </div>
+                </div>
+                <div className="flex flex-col gap-3">
+                  {isHost ? (
+                    <button
+                      type="button"
+                      onClick={() => startGameHost()}
+                      className="w-full py-4 bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-400 hover:to-teal-500 text-white font-black text-xl rounded-xl shadow-lg transition-all"
+                    >
+                      Play Again (Rematch)
+                    </button>
+                  ) : (
+                    <div className="text-emerald-400 font-bold animate-pulse py-2">Waiting for Host to start rematch...</div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => { cleanupPeer(); setAppState('MENU'); }}
+                    className="w-full py-3 bg-slate-700 hover:bg-slate-600 text-white font-bold text-base rounded-xl transition-colors"
+                  >
+                    Back to Main Menu
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    const root = ReactDOM.createRoot(document.getElementById('root'));
+    root.render(
+      <ErrorBoundary>
+        <App />
+      </ErrorBoundary>
+    );
+  </script>
 </body>
 </html>
