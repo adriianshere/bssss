@@ -1727,15 +1727,6 @@
                         CALL B.S.!
                       </button>
                     )}
-                    {(myTurn || gameState.lastPlay?.peerId === playerId) && (
-                      <button
-                        type="button"
-                        onClick={() => sendAction('PASS')}
-                        className="px-5 py-3 md:px-7 md:py-4 bg-slate-700 hover:bg-slate-600 text-white font-bold text-base md:text-lg rounded-full shadow-xl border-2 border-slate-500 transition-transform hover:scale-105 active:scale-95"
-                      >
-                        {myTurn ? 'Pass & Play' : 'Skip Wait'}
-                      </button>
-                    )}
                   </div>
                 )}
 
